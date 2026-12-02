@@ -21,7 +21,7 @@ export async function startHardwareDecommission(
   const existing = await prisma.hardwareDecommission.findUnique({ where: { ninjaDeviceId: input.ninjaDeviceId } });
   if (existing && existing.assetTag !== input.assetTag) throw new Error("The saved device identity differs from this asset tag. Review its decommission record first.");
   if (existing && existing.status !== "FAILED") return existing;
-  const row = await getMissingReftabAssetRow(input.ninjaDeviceId);
+  const row = await getMissingReftabAssetRow(input.ninjaDeviceId, { retryFailedDecommission: existing?.status === "FAILED" });
   if (!row || row.assetTag !== input.assetTag) throw new Error("This device is no longer missing from Reftab. Recalculate before continuing.");
   const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id);
   const eligibility = decommissionEligibility(live);
@@ -77,6 +77,9 @@ export async function startHardwareDecommission(
 
 export async function verifyHardwareDecommission(id: string, actor: DecommissionActor) {
   const record = await prisma.hardwareDecommission.findUniqueOrThrow({ where: { id } });
+  if (record.status === "FAILED") {
+    throw new Error(`${record.error ?? "Reftab creation failed."} Review the saved action for ${record.assetTag} in Actions & Audit before retrying.`);
+  }
   const receipt = await verifyDecommissionedReftabAsset(record.reftabAid ?? record.assetTag, record.assetNotes);
   if (["CREATING", "REVIEW_REQUIRED"].includes(record.status)) {
     await prisma.$transaction(async (tx) => {

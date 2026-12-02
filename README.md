@@ -405,9 +405,11 @@ custom proxy). A new error should show `PUT /loans/<loan ID>`; an error showing
 Decommission creation reads the accessible labels from `GET /status` before
 creating an asset. If the saved action reports missing, unreadable, or duplicate
 labels, check Reftab's status-label configuration and the API key's permissions.
-There must be exactly one accessible label named **Decommissioned**.
-Retry the saved failed action in **Actions & Audit** after correcting the
-configuration. Partial or uncertain writes still require verification before retry.
+There must be exactly one accessible label named **Decommissioned** under
+**Reftab → Settings → Status Labels**. For a failed label lookup, open **View failure**
+and select **Check Reftab label** to test the integration's current access.
+Use **Find saved action** to see the next retry or select **Retry now** after
+correcting the configuration. Partial or uncertain writes still require verification before retry.
 The startup schema sync creates the durable workflow table. See
 [API_CONNECTIONS.md](./API_CONNECTIONS.md#decommissioning-inactive-hardware)
 for validation and API details.

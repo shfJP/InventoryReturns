@@ -2093,7 +2093,8 @@ async function getReftabAsset(aid: string): Promise<Record<string, unknown> | nu
 
 export async function verifyDecommissionedReftabAsset(aid: string, expectedNotes: string): Promise<ReftabDecommissionReceipt> {
   const asset = await getReftabAsset(aid);
-  if (!asset || firstString(asset, ["aid", "id"]) !== aid) throw new Error("The decommissioned asset could not be verified in Reftab.");
+  if (!asset) throw new Error(`Reftab returned 404 for asset ${aid}. Creation remains unverified.`);
+  if (firstString(asset, ["aid", "id"]) !== aid) throw new Error(`The asset returned by Reftab did not match the requested tag ${aid}.`);
   const statusName = firstString(asset, ["status.name", "statusName", "status"]);
   if (statusName?.trim().toLowerCase() !== "decommissioned" || asset.notes !== expectedNotes) {
     throw new Error("Reftab must show the Decommissioned status and the complete app-generated Asset Notes before confirmation.");
@@ -2101,10 +2102,7 @@ export async function verifyDecommissionedReftabAsset(aid: string, expectedNotes
   return { aid, statusName: "Decommissioned", notes: expectedNotes, url: `https://www.reftab.com/assets/${encodeURIComponent(aid)}` };
 }
 
-export async function createDecommissionedReftabAsset(
-  input: ReftabCreateInput & { note: string },
-): Promise<ReftabDecommissionReceipt> {
-  if (!input.categoryId) throw new Error("Select a Reftab category before decommissioning.");
+export async function getDecommissionedReftabStatusId(): Promise<number> {
   const metadata = await fetchReftabJson("status", "Reftab status labels");
   const statuses = statusLabelsFromResponse(metadata);
   const matches = statuses.filter((status) => firstString(status, ["name", "statusName", "statname", "status"])?.trim().toLowerCase() === "decommissioned");
@@ -2114,9 +2112,18 @@ export async function createDecommissionedReftabAsset(
       : statuses.length > 0
         ? 'No accessible Reftab status label is named "Decommissioned". Create or rename that label in Reftab and verify the API key can access it.'
         : 'Reftab returned no readable status labels from GET /status. Verify status labels exist and the API key has permission to read them.';
-    throw new Error(`${reason} No asset was created. Retry the saved action after correcting Reftab configuration.`);
+    throw new Error(reason);
   }
-  const statid = numericRequiredId(firstString(matches[0], ["statid", "id"]), "Decommissioned status ID");
+  return numericRequiredId(firstString(matches[0], ["statid", "id"]), "Decommissioned status ID");
+}
+
+export async function createDecommissionedReftabAsset(
+  input: ReftabCreateInput & { note: string },
+): Promise<ReftabDecommissionReceipt> {
+  if (!input.categoryId) throw new Error("Select a Reftab category before decommissioning.");
+  const statid = await getDecommissionedReftabStatusId().catch((cause) => {
+    throw new Error(`Reftab status label lookup failed. ${cause instanceof Error ? cause.message : String(cause)} No asset was created. Retry the saved action after correcting the issue.`);
+  });
   if (await getReftabAsset(input.assetTag)) {
     throw new Error("This asset already exists in Reftab. Inspect it before taking further action.");
   }

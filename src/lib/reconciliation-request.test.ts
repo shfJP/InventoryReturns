@@ -17,6 +17,57 @@ test("an uncertain save directs staff to the queue without resubmitting", async 
   assert.equal(request.mock.callCount(), 1);
 });
 
+test("recovers a saved queued action after the enqueue response is lost", async (t) => {
+  const calls: Array<{ url: string; method: string }> = [];
+  const request = t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    calls.push({ url: input, method: init?.method ?? "GET" });
+    if (init?.method === "POST") throw new Error("Connection lost after commit");
+    assert.match(input, /jobForAsset=1/);
+    assert.match(input, /assetTag=LT-542/);
+    assert.match(input, /ninjaDeviceId=542/);
+    return Response.json({ jobId: "saved-542", status: "QUEUED", action: "add-missing-asset" }, { status: 200 });
+  });
+  const { res, data } = await enqueueReconciliationAction({
+    action: "add-missing-asset", assetTag: "LT-542", ninjaDeviceId: "542",
+  });
+  assert.equal(res.status, 202);
+  assert.equal(data.jobId, "saved-542");
+  assert.deepEqual(calls.map(({ method }) => method), ["POST", "GET"]);
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("recovers a saved failed action without treating it as a new write", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+    if (init?.method === "POST") throw new Error("Connection lost after commit");
+    return Response.json({
+      jobId: "failed-542", status: "FAILED", action: "add-missing-asset",
+      error: "This asset already exists in Reftab. Sync and inspect its loan before retrying.",
+    });
+  });
+  const { res, data } = await enqueueReconciliationAction({
+    action: "add-missing-asset", assetTag: "SHRI-2SGT624-TC", ninjaDeviceId: "542",
+  });
+  assert.equal(res.status, 202);
+  assert.equal(data.status, "FAILED");
+  assert.match(String(data.error), /already exists in Reftab/);
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("keeps the uncertain-save error when no saved action can be found", async (t) => {
+  const calls: string[] = [];
+  const request = t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    calls.push(init?.method ?? "GET");
+    if (init?.method === "POST") throw new Error("Connection lost");
+    return Response.json({ error: "No outstanding reconciliation job found" }, { status: 404 });
+  });
+  await assert.rejects(
+    enqueueReconciliationAction({ action: "add-missing-asset", assetTag: "LT-404", ninjaDeviceId: "404" }),
+    /Connection lost.*Check Actions & Audit before resubmitting/,
+  );
+  assert.deepEqual(calls, ["POST", "GET"]);
+  assert.equal(request.mock.callCount(), 2);
+});
+
 test("a slow import can succeed after the old sixty-second deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let finish!: (response: Response) => void;

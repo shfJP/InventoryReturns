@@ -5,12 +5,14 @@ import { getAccessProfile } from "@/lib/access-control";
 import { confirmHardwareDecommission, verifyHardwareDecommission } from "@/lib/hardware-decommission";
 import { enqueueReconciliation } from "@/lib/reconciliation-jobs";
 import { canDecommissionNinjaOne } from "@/lib/ninjaone";
+import { getDecommissionedReftabStatusId } from "@/lib/ref-tab";
 
 export const dynamic = "force-dynamic";
 
 const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), ninjaDeviceId: z.string().min(1), assetTag: z.string().min(1), categoryId: z.string().regex(/^[1-9]\d*$/) }),
   z.object({ action: z.literal("verify"), id: z.string().min(1) }),
+  z.object({ action: z.literal("check-status-label") }),
   z.object({ action: z.literal("status"), id: z.string().min(1).optional(), ninjaDeviceId: z.string().min(1).optional() }),
   z.object({ action: z.literal("confirm"), id: z.string().min(1), choice: z.enum(["keep", "remove"]), confirmedInReftab: z.literal(true) }),
 ]);
@@ -39,6 +41,9 @@ export async function POST(req: NextRequest) {
   const actor = { actorEmployeeId: access.user.employeeId, actorName: access.user.displayName, actorEmail: access.user.email };
   try {
     const input = parsed.data;
+    if (input.action === "check-status-label") {
+      return NextResponse.json({ statusId: await getDecommissionedReftabStatusId() });
+    }
     if (input.action === "status") {
       if (!input.id && !input.ninjaDeviceId) return NextResponse.json({ error: "A decommission reference is required" }, { status: 400 });
       const workflow = await prisma.hardwareDecommission.findUnique({

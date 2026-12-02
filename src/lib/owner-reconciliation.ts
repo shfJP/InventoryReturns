@@ -527,7 +527,9 @@ export async function getOwnerReconciliationRows(): Promise<OwnerReconciliationR
   return (await getOwnerReconciliationResult()).rows;
 }
 
-export async function getOwnerReconciliationResult(): Promise<OwnerReconciliationResult> {
+export async function getOwnerReconciliationResult(
+  options: { retryFailedDecommissionDeviceId?: string } = {},
+): Promise<OwnerReconciliationResult> {
   const now = new Date();
   const [assignments, devices, users, decommissions, unresolvedAssets] = await Promise.all([
     prisma.equipmentAssignment.findMany({
@@ -559,15 +561,22 @@ export async function getOwnerReconciliationResult(): Promise<OwnerReconciliatio
         isActive: true,
       },
     }),
+    // Reserve every saved decommission, not only successful ones. A failed
+    // attempt belongs in Actions & Audit for retry and must not be offered
+    // again as fresh ownership-review work.
     prisma.hardwareDecommission.findMany({
-      where: { status: { not: "FAILED" } }, select: { ninjaDeviceId: true },
+      select: { ninjaDeviceId: true, status: true },
     }),
     prisma.unresolvedCollection.findMany({
       where: { source: "reftab_unmatched_assignee", status: { not: "RESOLVED" } },
       select: { id: true, assetTag: true, serial: true, model: true, catName: true, employeeId: true, employeeEmail: true, employeeName: true, updatedAt: true },
     }),
   ]);
-  const decommissionedIds = new Set(decommissions.map((record) => record.ninjaDeviceId));
+  const decommissionedIds = new Set(decommissions
+    // Only the saved failed decommission's execution path may recheck its
+    // inventory candidate. Review, imports and automation keep it reserved.
+    .filter((record) => record.ninjaDeviceId !== options.retryFailedDecommissionDeviceId || record.status !== "FAILED")
+    .map((record) => record.ninjaDeviceId));
   const eligibleDevices = devices.filter((device) => !isExcludedNinjaDevice(device) && !decommissionedIds.has(device.id));
   const aliases = buildNinjaUserAliases(users.map(summarizeUser));
   const houseOwner = houseReftabOwner(users);
@@ -701,7 +710,12 @@ export async function getOwnerReconciliationRow(assetTag: string, ninjaDeviceId:
   return rows.find((row) => row.assetTag === assetTag && row.ninjaDevice.id === ninjaDeviceId) ?? null;
 }
 
-export async function getMissingReftabAssetRow(ninjaDeviceId: string): Promise<MissingReftabAssetRow | null> {
-  const result = await getOwnerReconciliationResult();
+export async function getMissingReftabAssetRow(
+  ninjaDeviceId: string,
+  options: { retryFailedDecommission?: boolean } = {},
+): Promise<MissingReftabAssetRow | null> {
+  const result = await getOwnerReconciliationResult(
+    options.retryFailedDecommission ? { retryFailedDecommissionDeviceId: ninjaDeviceId } : {},
+  );
   return result.missingReftabRows.find((row) => row.ninjaDevice.id === ninjaDeviceId) ?? null;
 }

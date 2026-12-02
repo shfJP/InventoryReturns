@@ -77,6 +77,30 @@ export async function enqueueReconciliationAction(body: Record<string, unknown>)
     if (res.status === 202 && typeof data.jobId !== "string") throw new Error("Missing saved action reference.");
     return { res, data };
   } catch (error) {
+    // The request can be disconnected after the server commits the durable
+    // queue row but before the 202 response reaches the browser. Reconcile
+    // that uncertainty with a read only lookup; never submit the external
+    // action or the enqueue POST a second time.
+    const assetTag = typeof body.assetTag === "string" ? body.assetTag.trim() : "";
+    const ninjaDeviceId = typeof body.ninjaDeviceId === "string" ? body.ninjaDeviceId.trim() : "";
+    if (assetTag && ninjaDeviceId) {
+      try {
+        const lookup = await fetch(
+          `/api/admin/owner-reconciliation?jobForAsset=1&assetTag=${encodeURIComponent(assetTag)}&ninjaDeviceId=${encodeURIComponent(ninjaDeviceId)}`,
+          { cache: "no-store" },
+        );
+        const saved = await readReconciliationResponse(lookup);
+        if (lookup.ok && typeof saved.jobId === "string") {
+          return {
+            res: Response.json(saved, { status: 202 }),
+            data: saved,
+          };
+        }
+      } catch {
+        // Keep the original uncertainty message when the lookup is also
+        // unavailable. Actions & Audit remains the source of truth.
+      }
+    }
     throw new Error(`${error instanceof Error ? error.message : "Could not receive the response."} Check Actions & Audit before resubmitting; the decision may already be saved.`);
   } finally { clearTimeout(timeout); }
 }

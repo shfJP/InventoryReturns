@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatContactTimestamp } from "@/lib/date-time";
 import { ReconciliationAuditTable } from "../owner-reconciliation/reconciliation-audit-table";
 import { HardwareDecommissionPanel } from "../owner-reconciliation/hardware-decommission-panel";
@@ -24,6 +24,7 @@ export default function ReconciliationActionsPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [revision, setRevision] = useState(0);
   const [historyRevision, setHistoryRevision] = useState(0);
@@ -94,7 +95,7 @@ export default function ReconciliationActionsPage() {
     <section className="rounded-lg border border-[var(--border)] bg-white overflow-hidden">
       <div className="p-4 flex flex-wrap justify-between gap-3">
         <h2 className="font-semibold">Saved actions ({total})</h2>
-        <input type="search" aria-label="Search saved actions" className="input-search" placeholder="Asset, device, recipient, or staff" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input ref={searchInput} type="search" aria-label="Search saved actions" className="input-search" placeholder="Asset, device, recipient, or staff" value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="btn-secondary" onClick={refresh}>Refresh</button>
       </div>
       {error && <p role="alert" className="p-4 text-red-700">{error}</p>}
@@ -129,7 +130,11 @@ export default function ReconciliationActionsPage() {
         <button className="btn-secondary" disabled={page * 25 >= total} onClick={() => setPage(page + 1)}>Next</button>
       </div></div>
     </section>
-    <HardwareDecommissionPanel candidate={null} onDismiss={noop} onReserved={noop} onAttempt={refresh} refreshKey={revision + historyRevision} />
+    <HardwareDecommissionPanel candidate={null} onDismiss={noop} onReserved={noop} onAttempt={refresh} refreshKey={revision + historyRevision}
+      onFindSavedAction={(tag) => {
+        setQuery(tag); setSearch(tag); setPage(1);
+        searchInput.current?.focus();
+      }} />
     {auditJob && <button className="btn-secondary" onClick={() => setAuditJob(undefined)}>Show all audit history</button>}
     <ReconciliationAuditTable key={auditJob ?? "all"} jobId={auditJob} refreshKey={revision + historyRevision} />
   </div>;

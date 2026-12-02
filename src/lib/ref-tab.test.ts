@@ -250,7 +250,7 @@ test("reports category lookup failures instead of returning an empty category li
   await assert.rejects(fetchReftabCategories(), /403.*Category access denied/);
 });
 
-for (const scenario of ["success", "nested status", "indexed status", "direct statuses", "single status", "string readback", "unrecognized status", "missing label", "already exists", "forbidden", "no status", "duplicate status", "bad readback", "wrong identity", "timeout"] as const) {
+for (const scenario of ["success", "nested status", "indexed status", "direct statuses", "single status", "string readback", "unrecognized status", "missing label", "already exists", "forbidden", "no status", "duplicate status", "bad readback", "missing on readback", "wrong identity", "timeout"] as const) {
   test(`decommissioned Reftab creation handles ${scenario}`, async (t) => {
     t.mock.method(console, "info", () => {});
     let created = false;
@@ -273,7 +273,7 @@ for (const scenario of ["success", "nested status", "indexed status", "direct st
       if (url.pathname === "/api/assets/FRXN7Y2") {
         assert.equal(init?.method, "GET");
         if (scenario === "forbidden") return new Response("Forbidden", { status: 403 });
-        if (!created && scenario !== "already exists") return new Response("", { status: 404 });
+        if ((!created && scenario !== "already exists") || scenario === "missing on readback") return new Response("", { status: 404 });
         return Response.json({
           aid: scenario === "wrong identity" ? "OTHER" : "FRXN7Y2",
           status: scenario === "string readback" ? "Decommissioned" : { name: scenario === "bad readback" ? "Available" : "Decommissioned" }, notes,
@@ -300,14 +300,16 @@ for (const scenario of ["success", "nested status", "indexed status", "direct st
         if (scenario === "no status" || scenario === "unrecognized status") assert.match(error.message, /no readable status labels/);
         if (scenario === "duplicate status") assert.match(error.message, /Multiple accessible/);
         if (scenario === "missing label") assert.match(error.message, /No accessible Reftab status label is named/);
-        if (["bad readback", "wrong identity", "timeout"].includes(scenario)) {
+        if (scenario === "wrong identity") assert.match(error.message, /did not match the requested tag FRXN7Y2/);
+        if (scenario === "missing on readback") assert.match(error.message, /404 for asset FRXN7Y2/);
+        if (["bad readback", "wrong identity", "missing on readback", "timeout"].includes(scenario)) {
           assert.ok(error instanceof ReftabWriteError);
           assert.equal(error.outcome, scenario === "timeout" ? "uncertain" : "partial");
         }
         return true;
       });
     }
-    assert.equal(writes, succeeds || ["bad readback", "wrong identity", "timeout"].includes(scenario) ? 1 : 0);
+    assert.equal(writes, succeeds || ["bad readback", "wrong identity", "missing on readback", "timeout"].includes(scenario) ? 1 : 0);
   });
 }
 

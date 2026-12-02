@@ -41,6 +41,26 @@ export async function GET(req: NextRequest) {
         ...(job.resultJson ? { result: JSON.parse(job.resultJson) } : {}),
         error: job.error }, { headers: { "Cache-Control": "no-store" } });
     }
+    const jobForAsset = req.nextUrl.searchParams.get("jobForAsset");
+    if (jobForAsset === "1") {
+      const assetTag = req.nextUrl.searchParams.get("assetTag")?.trim();
+      const ninjaDeviceId = req.nextUrl.searchParams.get("ninjaDeviceId")?.trim();
+      if (!assetTag || !ninjaDeviceId) {
+        return NextResponse.json({ error: "assetTag and ninjaDeviceId are required" }, { status: 400 });
+      }
+      const job = await prisma.reconciliationJob.findFirst({
+        where: { assetTag, ninjaDeviceId, status: { in: outstandingJobStatuses } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, status: true, action: true, error: true },
+      });
+      if (!job) return NextResponse.json({ error: "No outstanding reconciliation job found" }, { status: 404 });
+      return NextResponse.json({
+        jobId: job.id,
+        status: job.status,
+        action: job.action,
+        error: job.error,
+      }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (req.nextUrl.searchParams.get("jobs") === "1") {
       const page = Math.max(1, Math.min(10_000, Number(req.nextUrl.searchParams.get("page")) || 1));
       if (!Number.isInteger(page)) return NextResponse.json({ error: "Invalid page" }, { status: 400 });
@@ -92,7 +112,11 @@ export async function GET(req: NextRequest) {
       { status: { in: outstandingJobStatuses } },
       { status: "SUCCEEDED", completedAt: { gte: new Date(cached.generatedAt) } },
     ] }, select: { ninjaDeviceId: true, assetTag: true, status: true } });
-    const decommissions = await prisma.hardwareDecommission.findMany({ where: { status: { not: "FAILED" } }, select: { ninjaDeviceId: true } });
+    // A saved decommission reserves the device immediately, including failed
+    // and retryable records. Staff should resolve the saved action in
+    // Actions & Audit instead of seeing the device reappear as new review
+    // work after a timeout or external API failure.
+    const decommissions = await prisma.hardwareDecommission.findMany({ select: { ninjaDeviceId: true } });
     const scoped = excludeReservedReconciliation(
       scopeReconciliation(cached.result, req.nextUrl.searchParams.get("view") === "no-owner-signal" ? "no-owner-signal" : automated),
       new Set([...reservations, ...decommissions].map((item) => item.ninjaDeviceId)),

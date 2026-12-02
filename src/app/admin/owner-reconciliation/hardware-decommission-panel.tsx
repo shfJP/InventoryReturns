@@ -47,7 +47,7 @@ export async function requestDecommission(body?: Record<string, unknown>, page =
   }
 }
 
-export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, onAttempt, refreshKey = 0, disabled = false, showList = true }: {
+export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, onAttempt, onFindSavedAction, refreshKey = 0, disabled = false, showList = true }: {
   disabled?: boolean;
   showList?: boolean;
   refreshKey?: number;
@@ -55,6 +55,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
   onDismiss: () => void;
   onReserved: (deviceIds: string[]) => void;
   onAttempt: () => void;
+  onFindSavedAction?: (assetTag: string) => void;
 }) {
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [page, setPage] = useState(1);
@@ -73,6 +74,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
   const [message, setMessage] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const modalOpen = Boolean(candidate || review);
+  const failedLabelLookup = review?.status === "FAILED" && /status label|Decommissioned status ID/i.test(review.error ?? "");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -85,7 +87,10 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
         setWorkflows(data.workflows);
         setTotal(data.total);
         setCanRemove(data.canRemoveFromNinjaOne);
-        onReserved(data.workflows.filter((item: Workflow) => item.status !== "FAILED").map((item: Workflow) => item.ninjaDeviceId));
+        // A failed workflow still represents a saved decision and has a
+        // retry path in Actions & Audit. Keep it out of Ownership Review
+        // until that saved action is explicitly returned there.
+        onReserved(data.workflows.map((item: Workflow) => item.ninjaDeviceId));
         if (page > Math.max(1, Math.ceil(data.total / 25))) setPage(Math.max(1, Math.ceil(data.total / 25)));
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load saved decommissions");
@@ -133,6 +138,20 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
     onDismiss();
   }, [busy, onDismiss]);
 
+  async function checkStatusLabel() {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const { statusId } = await requestDecommission({ action: "check-status-label" });
+      setMessage(`Reftab currently shows one Decommissioned label (ID ${statusId}). Open the saved action to see its retry status.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not check the current Reftab status labels.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function act(body: Record<string, unknown>) {
     setBusy(true);
     setError(null);
@@ -151,7 +170,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
       setReview(record);
       setVerified(false);
       onDismiss();
-      if (record.status !== "FAILED") onReserved([record.ninjaDeviceId]);
+      onReserved([record.ninjaDeviceId]);
       if (record.status === "NINJA_DECOMMISSIONED") setMessage(`${record.assetTag} was decommissioned in NinjaOne.`);
       else if (record.status === "KEPT") setMessage(`${record.assetTag} was confirmed in Reftab and kept in NinjaOne.`);
     } catch (cause) {
@@ -160,7 +179,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
       if (review || candidate) {
         try {
           const data = await requestDecommission({ action: "status", ...(review ? { id: review.id } : { ninjaDeviceId: candidate!.ninjaDevice.id }) });
-          if (data.workflow && data.workflow.status !== "FAILED") {
+          if (data.workflow) {
             setReview(data.workflow);
             setVerified(false);
             onReserved([data.workflow.ninjaDeviceId]);
@@ -197,7 +216,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
               <td className="table-cell"><span className="font-medium">{labels[record.status] ?? record.status}</span>{record.error && <p className="mt-1 max-w-md break-words text-xs text-red-700">{record.error}</p>}</td>
               <td className="table-cell"><button type="button" className="btn-secondary whitespace-nowrap" disabled={busy} onClick={() => {
                 setReview(record); setVerified(false); setError(null); setMessage(null);
-              }}>{confirmable(record) ? "Review / confirm" : "View / check status"}</button></td>
+              }}>{record.status === "FAILED" ? "View failure" : confirmable(record) ? "Review / confirm" : "View / check status"}</button></td>
             </tr>)}</tbody>
           </table>
         </div>
@@ -234,11 +253,11 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
           </>}
           {review && <>
             <p><strong>{review.deviceName}</strong> · {labels[review.status] ?? review.status}</p>
-            {review.error && <p className="break-words text-sm text-red-700">{review.error}</p>}
+            {review.error && <p className="break-words text-sm text-red-700"><strong>Saved error</strong> · {review.error}</p>}
             <p className="text-sm">Last online: {formatContactTimestamp(review.lastContact)}</p>
-            <a href={reftabUrl(review)} target="_blank" rel="noopener noreferrer" className="inline-block font-medium text-[var(--accent)] underline">Open {review.assetTag} in Reftab ↗</a>
+            {review.status !== "FAILED" && <a href={reftabUrl(review)} target="_blank" rel="noopener noreferrer" className="inline-block font-medium text-[var(--accent)] underline">Open {review.assetTag} in Reftab ↗</a>}
             <div className="text-sm"><p className="font-medium">Expected status: Decommissioned</p>
-              <p className="mt-2 font-medium">Asset Notes</p><pre className="mt-1 whitespace-pre-wrap break-words rounded bg-[var(--table-header-bg)] p-3 font-sans text-xs">{review.assetNotes}</pre>
+              <p className="mt-2 font-medium">{["FAILED", "CREATING", "REVIEW_REQUIRED"].includes(review.status) ? "Planned Asset Notes" : "Asset Notes"}</p><pre className="mt-1 whitespace-pre-wrap break-words rounded bg-[var(--table-header-bg)] p-3 font-sans text-xs">{review.assetNotes}</pre>
             </div>
             {confirmable(review) && <>
               <label className="flex items-start gap-2 rounded border border-[var(--border)] p-3 text-sm">
@@ -248,8 +267,11 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
               <p className="text-sm text-[var(--muted)]">Decommission in NinjaOne removes the device from active management. NinjaOne may retain its record in the decommissioned view.</p>
               {!canRemove && <p className="text-sm text-amber-800">NinjaOne removal needs the management OAuth scope configured by an administrator. You can confirm and keep the device in NinjaOne now.</p>}
             </>}
-            {!confirmable(review) && review.status !== "NINJA_DECOMMISSIONED" && <p className="text-sm text-[var(--muted)]">
-              Use Check status to read back the result. Pending or uncertain actions require review before another write. Failed creations can be retried from the missing equipment list.
+            {review.status === "FAILED" ? <p className="text-sm">
+              {failedLabelLookup && <>In Reftab, open <strong>Settings → Status Labels</strong> and check that the integration can read one label named <strong>Decommissioned</strong>. </>}
+              After correcting the issue, find this tag in Actions &amp; Audit. A failed saved action can retry automatically, or you can select <strong>Retry now</strong>.
+            </p> : !confirmable(review) && review.status !== "NINJA_DECOMMISSIONED" && <p className="text-sm text-[var(--muted)]">
+              Use Check status to read back the result. Pending or uncertain actions require verification before another write.
             </p>}
           </>}
         </div>
@@ -259,7 +281,13 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
             onClick={() => void act({ action: "create", ninjaDeviceId: candidate.ninjaDevice.id, assetTag: candidate.assetTag, categoryId: category })}>
             {busy ? "Creating..." : "Create Decommissioned asset"}
           </button>}
-          {review && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void act({ action: "verify", id: review.id })}>Check status</button>}
+          {failedLabelLookup && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void checkStatusLabel()}>Check Reftab label</button>}
+          {review?.status === "FAILED" && onFindSavedAction && <button type="button" className="btn-primary" disabled={busy} onClick={() => {
+            dialog.current?.close();
+            close();
+            onFindSavedAction(review.assetTag);
+          }}>Find saved action</button>}
+          {review && review.status !== "FAILED" && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void act({ action: "verify", id: review.id })}>Check status</button>}
           {review && confirmable(review) && <>
             {review.status !== "KEPT" && <button type="button" className="btn-secondary" disabled={busy || !verified}
               onClick={() => void act({ action: "confirm", id: review.id, choice: "keep", confirmedInReftab: true })}>Keep in NinjaOne</button>}

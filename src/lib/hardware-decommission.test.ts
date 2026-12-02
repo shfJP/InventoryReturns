@@ -10,6 +10,7 @@ let audits: Fields[];
 let live: Fields;
 let createdAsset: Fields | null;
 let reftabWrites: number;
+let labels: Fields[];
 let ninjaWrites: number;
 let localDeletes: number;
 let reftabOutcome: "success" | "timeout" | "bad notes" | "rejected";
@@ -102,6 +103,7 @@ after(() => { if (originalPrisma === undefined) delete globals.prisma; else glob
 beforeEach((context) => {
   const t = context as TestContext;
   saved = null; audits = []; createdAsset = null;
+  labels = [{ statid: 9, name: "Decommissioned" }];
   reftabWrites = 0; ninjaWrites = 0; localDeletes = 0;
   live = { id: 123, uid: "stable-uid", offline: true, lastContact: 1712849880, approvalStatus: "APPROVED" };
   reftabOutcome = "success"; ninjaOutcome = "success"; failAuditStart = false; failLocalSave = false;
@@ -128,7 +130,7 @@ beforeEach((context) => {
       return new Response(null, { status: 204 });
     }
     assert.equal(url.origin, "https://reftab.workflow.test");
-    if (url.pathname === "/api/status") return Response.json([{ statid: 9, name: "Decommissioned" }]);
+    if (url.pathname === "/api/status") return Response.json(labels);
     if (url.pathname === "/api/assets/FRXN7Y2") return createdAsset ? Response.json(createdAsset) : new Response("", { status: 404 });
     assert.equal(url.pathname, "/api/assets");
     assert.equal(init?.method, "POST");
@@ -184,6 +186,61 @@ test("known creation rejection can be retried without losing the saved actor", a
   reftabOutcome = "success";
   await service.startHardwareDecommission(input, actor);
   assert.equal(record().status, "AWAITING_CONFIRMATION");
+});
+
+test("failed decommissions stay reserved in review and counts but the saved action can retry", async () => {
+  const { getOwnerReconciliationResult, getMissingReftabAssetRow } = await import("./owner-reconciliation");
+  const before = await getOwnerReconciliationResult();
+  assert.equal(before.missingReftabRows.length, 1);
+  assert.equal(before.summary.missingReftabCount, 1);
+
+  reftabOutcome = "rejected";
+  await assert.rejects(service.startHardwareDecommission(input, actor), /Validation failed/);
+  const workflowId = id();
+  const after = await getOwnerReconciliationResult();
+  assert.equal(after.missingReftabRows.length, 0);
+  assert.equal(after.summary.missingReftabCount, 0);
+  assert.equal(await getMissingReftabAssetRow(input.ninjaDeviceId), null);
+  assert.equal((await getMissingReftabAssetRow(input.ninjaDeviceId, { retryFailedDecommission: true }))?.assetTag, input.assetTag);
+
+  reftabOutcome = "success";
+  const retried = await service.startHardwareDecommission(input, actor);
+  assert.equal(retried.id, workflowId);
+  assert.equal(retried.status, "AWAITING_CONFIRMATION");
+  assert.equal((await getOwnerReconciliationResult()).summary.missingReftabCount, 0);
+  assert.equal(await getMissingReftabAssetRow(input.ninjaDeviceId, { retryFailedDecommission: true }), null,
+    "a successful or uncertain creation must never be made available for another import");
+});
+
+test("a failed status lookup can be diagnosed and the saved decommission retried", async (t) => {
+  const { getDecommissionedReftabStatusId } = await import("./ref-tab");
+  labels = [{ statid: 1, name: "Available" }];
+  await assert.rejects(service.startHardwareDecommission(input, actor), /No accessible Reftab status label.*No asset was created/);
+  const workflowId = id();
+  assert.equal(record().status, "FAILED");
+  assert.equal(reftabWrites, 0);
+
+  // Reproduce a saved failure from a version that could not distinguish missing and duplicate labels.
+  const savedError = 'Reftab must have exactly one accessible status label named "Decommissioned". (Audit audit-0)';
+  record().error = savedError;
+  const fetch = t.mock.method(globalThis, "fetch", globalThis.fetch);
+  await assert.rejects(service.verifyHardwareDecommission(workflowId, actor), /exactly one.*audit-0.*Actions & Audit/);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  await assert.rejects(getDecommissionedReftabStatusId(), /No accessible Reftab status label/);
+  labels.push({ statid: 9, name: "Decommissioned" });
+  assert.equal(await getDecommissionedReftabStatusId(), 9);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url, init] }) => [new URL(String(url)).pathname, init?.method]),
+    [["/api/status", "GET"], ["/api/status", "GET"]]);
+  assert.equal(record().error, savedError);
+  assert.equal(audits[0].status, "FAILED");
+
+  const retried = await service.startHardwareDecommission(input, actor);
+  assert.equal(retried.id, workflowId);
+  assert.equal(retried.status, "AWAITING_CONFIRMATION");
+  assert.deepEqual(audits.map((a) => a.status), ["FAILED", "SUCCEEDED"]);
+  assert.equal(reftabWrites, 1);
+  assert.equal(ninjaWrites, 0);
 });
 
 for (const outcome of ["timeout", "bad notes", "local save failure"] as const) {
