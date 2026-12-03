@@ -25,7 +25,7 @@ test("recovers a saved queued action after the enqueue response is lost", async 
     assert.match(input, /jobForAsset=1/);
     assert.match(input, /assetTag=LT-542/);
     assert.match(input, /ninjaDeviceId=542/);
-    return Response.json({ jobId: "saved-542", status: "QUEUED", action: "add-missing-asset" }, { status: 200 });
+    return Response.json({ reserved: true, assetTag: "LT-542", ninjaDeviceId: "542", jobId: "saved-542", status: "QUEUED", action: "add-missing-asset" });
   });
   const { res, data } = await enqueueReconciliationAction({
     action: "add-missing-asset", assetTag: "LT-542", ninjaDeviceId: "542",
@@ -40,7 +40,7 @@ test("recovers a saved failed action without treating it as a new write", async 
   const request = t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
     if (init?.method === "POST") throw new Error("Connection lost after commit");
     return Response.json({
-      jobId: "failed-542", status: "FAILED", action: "add-missing-asset",
+      reserved: true, assetTag: "SHRI-2SGT624-TC", ninjaDeviceId: "542", jobId: "failed-542", status: "FAILED", action: "add-missing-asset",
       error: "This asset already exists in Reftab. Sync and inspect its loan before retrying.",
     });
   });
@@ -68,18 +68,34 @@ test("keeps the uncertain-save error when no saved action can be found", async (
   assert.equal(request.mock.callCount(), 2);
 });
 
-for (const change of [{ action: "decommission-missing-asset" }, { categoryId: "2" }, { recipientEmail: "other@example.org" }]) {
+for (const change of [{ action: "decommission-missing-asset" }, { categoryId: "2" }, { recipientEmail: "other@example.org" }, { assetTag: "old" }, { ninjaDeviceId: "older" }]) {
   test(`lost response cannot confirm another reviewer's ${Object.keys(change)[0]}`, async (t) => {
     const action = "add-missing-asset", categoryId = "1", ownerEmail = "owner@example.org";
     const request = t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
       if (init?.method === "POST") throw new Error("Lost response");
-      return Response.json({ jobId: "other", action, categoryId, recipientEmail: ownerEmail, ...change });
+      return Response.json({ reserved: true, assetTag: "A", ninjaDeviceId: "D", status: "QUEUED", jobId: "other", action, categoryId, recipientEmail: ownerEmail, ...change });
     });
-    await assert.rejects(enqueueReconciliationAction({ assetTag: "A", ninjaDeviceId: "D", action, ownerEmail, categoryId }),
-      /Check Actions & Audit/);
+    const { res, data } = await enqueueReconciliationAction({ assetTag: "A", ninjaDeviceId: "D", action, ownerEmail, categoryId });
+    assert.equal(res.status, 409);
+    assert.equal(data.reserved, true);
+    assert.match(String(data.error), /already has a saved action/);
     assert.equal(request.mock.callCount(), 2);
   });
 }
+
+test("recognizes an existing failed decommission workflow after a queue conflict", async (t) => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    calls.push(init?.method ?? "GET");
+    return init?.method === "POST" ? Response.json({ error: "Already reviewed" }, { status: 409 })
+      : Response.json({ reserved: true, workflowId: "saved", status: "FAILED" });
+  });
+  const { res, data } = await enqueueReconciliationAction({ action: "decommission-missing-asset", assetTag: "A", ninjaDeviceId: "D", categoryId: "desktop" });
+  assert.equal(res.status, 409);
+  assert.equal(data.reserved, true);
+  assert.match(String(data.error), /saved decommission \(FAILED\)/);
+  assert.deepEqual(calls, ["POST", "GET"]);
+});
 
 test("a slow import can succeed after the old sixty-second deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

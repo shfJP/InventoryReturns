@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HardwareDecommission } from "@prisma/client";
 import { DECOMMISSION_REASON } from "@/lib/decommission-policy";
-import { enqueueReconciliationAction } from "@/lib/reconciliation-request";
+import { enqueueReconciliationAction, reservationMessage, savedReviewReservation } from "@/lib/reconciliation-request";
 import { formatContactTimestamp } from "@/lib/date-time";
 
 export type DecommissionCandidate = {
@@ -114,6 +114,15 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
     setCategoryLoading(true);
     void (async () => {
       try {
+        const saved = await savedReviewReservation(candidate.assetTag, candidate.ninjaDevice.id).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (saved) {
+          onReserved([candidate.ninjaDevice.id]);
+          setMessage(reservationMessage(candidate.assetTag, saved));
+          onDismiss();
+          onAttempt();
+          return;
+        }
         const response = await fetch("/api/admin/owner-reconciliation?categories=1", { signal: controller.signal });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error ?? "Could not load Reftab categories");
@@ -125,7 +134,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
       }
     })();
     return () => controller.abort();
-  }, [candidate]);
+  }, [candidate, onReserved, onDismiss, onAttempt]);
 
   useEffect(() => {
     if (modalOpen && !dialog.current?.open) dialog.current?.showModal();
@@ -160,10 +169,12 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
     try {
       if (body.action === "create") {
         const { res, data } = await enqueueReconciliationAction({ ...body, action: "decommission-missing-asset" });
-        if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not save decision.");
+        if (!res.ok && !(res.status === 409 && data.reserved === true)) {
+          throw new Error(typeof data.error === "string" ? data.error : "Could not save decision.");
+        }
         onReserved([String(body.ninjaDeviceId)]);
         onDismiss();
-        setMessage("Decision saved. Follow its progress in Actions & Audit.");
+        setMessage(data.reserved === true ? reservationMessage(String(body.assetTag), data) : "Decision saved. Follow its progress in Actions & Audit.");
         return;
       }
       const data = await requestDecommission(body);

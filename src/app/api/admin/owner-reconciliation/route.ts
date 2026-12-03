@@ -49,20 +49,24 @@ export async function GET(req: NextRequest) {
       if (!assetTag || !ninjaDeviceId) {
         return NextResponse.json({ error: "assetTag and ninjaDeviceId are required" }, { status: 400 });
       }
+      // Use the same reservation identities as the review list. The client
+      // still requires both keys to acknowledge a particular submission.
+      const identity = [{ assetTag }, { ninjaDeviceId }];
       const job = await prisma.reconciliationJob.findFirst({
-        where: { assetTag, ninjaDeviceId, status: { in: outstandingJobStatuses } },
+        where: { OR: identity, status: { in: outstandingJobStatuses } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        select: { id: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },
+        select: { id: true, assetTag: true, ninjaDeviceId: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },
       });
-      if (!job) return NextResponse.json({ error: "No outstanding reconciliation job found" }, { status: 404 });
-      return NextResponse.json({
-        jobId: job.id,
-        status: job.status,
-        action: job.action,
-        recipientEmail: job.recipientEmail,
-        categoryId: job.categoryId,
-        error: job.error,
-      }, { headers: { "Cache-Control": "no-store" } });
+      if (job) {
+        const { id: jobId, ...details } = job;
+        return NextResponse.json({ reserved: true, jobId, ...details }, { headers: { "Cache-Control": "no-store" } });
+      }
+      const workflow = await prisma.hardwareDecommission.findFirst({
+        where: { OR: identity }, select: { id: true, status: true },
+      });
+      if (workflow) return NextResponse.json({ reserved: true, workflowId: workflow.id, status: workflow.status },
+        { headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ error: "No saved action found for this item" }, { status: 404 });
     }
     if (req.nextUrl.searchParams.get("jobs") === "1") {
       const page = Math.max(1, Math.min(10_000, Number(req.nextUrl.searchParams.get("page")) || 1));

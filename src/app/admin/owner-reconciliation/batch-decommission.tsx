@@ -66,7 +66,10 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
           action: "decommission-missing-asset", ninjaDeviceId: row.ninjaDevice.id,
           assetTag: row.assetTag, categoryId: category,
         });
-        if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not save decision.");
+        if (!res.ok) {
+          if (res.status === 409 && data.reserved === true) onReserved([row.ninjaDevice.id]);
+          throw new Error(typeof data.error === "string" ? data.error : "Could not save decision.");
+        }
       }, (row) => {
         setCompleted((value) => value + 1);
         onReserved([row.ninjaDevice.id]);

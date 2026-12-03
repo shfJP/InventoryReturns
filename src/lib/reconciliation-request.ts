@@ -64,10 +64,29 @@ export async function postReconciliationAction(body: Record<string, unknown>) {
   }
 }
 
+// Reservations can match one identity after an inventory correction. Only an
+// exact job acknowledges this submission. A workflow alone reserves the row.
+export async function savedReviewReservation(assetTag: string, ninjaDeviceId: string, signal = AbortSignal.timeout(10_000)) {
+  const params = new URLSearchParams({ jobForAsset: "1", assetTag, ninjaDeviceId });
+  const res = await fetch(`/api/admin/owner-reconciliation?${params}`, { cache: "no-store", signal });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("Could not check Actions & Audit.");
+  const saved = await readReconciliationResponse(res);
+  if (saved.reserved !== true || (!saved.workflowId && !saved.jobId)) throw new Error("Invalid saved action response.");
+  return saved;
+}
+
+export function reservationMessage(assetTag: string, saved: Record<string, unknown>) {
+  const kind = saved.workflowId ? "a saved decommission" : "a saved action";
+  return `${assetTag} already has ${kind} (${saved.status}). Follow it in Actions & Audit.`;
+}
+
 // Return as soon as the server has durably saved the decision.
-export async function enqueueReconciliationAction(body: Record<string, unknown>) {
+export async function enqueueReconciliationAction(body: Record<string, unknown>): Promise<{ res: Response; data: Record<string, unknown> }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000);
+  let response: { res: Response; data: Record<string, unknown> } | undefined;
+  let detail = "Could not confirm the saved decision.";
   try {
     const res = await fetch("/api/admin/owner-reconciliation", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -75,34 +94,28 @@ export async function enqueueReconciliationAction(body: Record<string, unknown>)
     });
     const data = await readReconciliationResponse(res);
     if (res.status === 202 && typeof data.jobId !== "string") throw new Error("Missing saved action reference.");
-    return { res, data };
+    response = { res, data };
+    if (res.status !== 409 && res.status < 500) return response;
   } catch (error) {
-    // The request can be disconnected after the server commits the durable
-    // queue row but before the 202 response reaches the browser. Reconcile
-    // that uncertainty with a read only lookup; never submit the external
-    // action or the enqueue POST a second time.
-    const assetTag = typeof body.assetTag === "string" ? body.assetTag.trim() : "";
-    const ninjaDeviceId = typeof body.ninjaDeviceId === "string" ? body.ninjaDeviceId.trim() : "";
-    if (assetTag && ninjaDeviceId && body.action !== "record-decision") {
-      try {
-        const lookup = await fetch(
-          `/api/admin/owner-reconciliation?jobForAsset=1&assetTag=${encodeURIComponent(assetTag)}&ninjaDeviceId=${encodeURIComponent(ninjaDeviceId)}`,
-          { cache: "no-store", signal: AbortSignal.timeout(10_000) },
-        );
-        const saved = await readReconciliationResponse(lookup);
-        if (lookup.ok && typeof saved.jobId === "string" && saved.action === body.action &&
-            (saved.categoryId ?? null) === (body.categoryId ?? null) &&
-            (!body.ownerEmail || saved.recipientEmail === body.ownerEmail)) {
-          return {
-            res: Response.json(saved, { status: 202 }),
-            data: saved,
-          };
-        }
-      } catch {
-        // Keep the original uncertainty message when the lookup is also
-        // unavailable. Actions & Audit remains the source of truth.
-      }
-    }
-    throw new Error(`${error instanceof Error ? error.message : "Could not receive the response."} Check Actions & Audit before resubmitting; the decision may already be saved.`);
+    if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+      detail = "The request ended before the server confirmed the decision.";
+    } else if (error instanceof Error) detail = error.message;
   } finally { clearTimeout(timeout); }
+
+  // A conflict or disconnect may follow a durable save. Only read back state.
+  const { assetTag, ninjaDeviceId } = body;
+  if (typeof assetTag === "string" && typeof ninjaDeviceId === "string" && body.action !== "record-decision") {
+    const saved = await savedReviewReservation(assetTag, ninjaDeviceId).catch(() => null);
+    if (saved) {
+      if (typeof saved.jobId === "string" && saved.assetTag === assetTag && saved.ninjaDeviceId === ninjaDeviceId &&
+          saved.action === body.action && (saved.categoryId ?? null) === (body.categoryId ?? null) &&
+          (!body.ownerEmail || saved.recipientEmail === body.ownerEmail)) {
+        return { res: Response.json(saved, { status: 202 }), data: saved };
+      }
+      const data = { ...saved, error: reservationMessage(assetTag, saved) };
+      return { res: Response.json(data, { status: 409 }), data };
+    }
+  }
+  if (response) return response;
+  throw new Error(`${detail} Check Actions & Audit before resubmitting; the decision may already be saved.`);
 }

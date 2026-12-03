@@ -158,7 +158,13 @@ export default function OwnerReconciliationPage() {
   const [exporting, setExporting] = useState(false);
   const [decommissionCandidate, setDecommissionCandidate] = useState<DecommissionCandidate | null>(null);
   const dismissDecommission = useCallback(() => setDecommissionCandidate(null), []);
-  const refreshAudit = useCallback(() => setAuditRefresh((value) => value + 1), []);
+  const refreshAudit = useCallback(() => {
+    // Recheck reservations on the next poll even if a legacy workflow or a
+    // lost response didn't deliver a new queue revision to this browser.
+    snapshotEpoch.current++;
+    revision.current = null;
+    setAuditRefresh((value) => value + 1);
+  }, []);
   const reserveDecommissions = useCallback((deviceIds: string[]) => {
     snapshotEpoch.current++;
     const removed = missingRowsRef.current.filter((row) => deviceIds.includes(row.ninjaDevice.id));
