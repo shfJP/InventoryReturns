@@ -70,7 +70,8 @@ type CategoryOption = {
 };
 
 type ApiResponse = {
-  savedActions?: { outstanding: number; retrying: number; held: number };
+  revision: string;
+  savedActions?: { outstanding: number; retrying: number; held: number; matched: { mismatches: string[]; missing: string[] } };
   rows: OwnerReconciliationRow[];
   missingReftabRows: MissingReftabAssetRow[];
   count: number;
@@ -141,7 +142,9 @@ export default function OwnerReconciliationPage() {
   const [savedActions, setSavedActions] = useState<ApiResponse["savedActions"]>();
   const [missingReftabRows, setMissingReftabRows] = useState<MissingReftabAssetRow[]>([]);
   const missingRowsRef = useRef(missingReftabRows);
-  missingRowsRef.current = missingReftabRows;
+  const revision = useRef<string | null>(null);
+  const snapshotEpoch = useRef(0);
+  const lastFullRead = useRef(0);
   const [categoryModalRow, setCategoryModalRow] = useState<MissingReftabAssetRow | null>(null);
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [categoryLoading, setCategoryLoading] = useState(false);
@@ -156,31 +159,23 @@ export default function OwnerReconciliationPage() {
   const [decommissionCandidate, setDecommissionCandidate] = useState<DecommissionCandidate | null>(null);
   const dismissDecommission = useCallback(() => setDecommissionCandidate(null), []);
   const refreshAudit = useCallback(() => setAuditRefresh((value) => value + 1), []);
-  const missingAssetImported = useCallback((deviceId: string) => {
-    setMissingReftabRows((previous) => previous.filter((row) => row.ninjaDevice.id !== deviceId));
-    setSelectedMissing((previous) => {
-      const next = new Set(previous);
-      next.delete(deviceId);
-      return next;
-    });
-    setSummary((previous) => previous ? {
-      ...previous,
-      missingReftabCount: Math.max(0, previous.missingReftabCount - 1),
-    } : previous);
-  }, []);
   const reserveDecommissions = useCallback((deviceIds: string[]) => {
-    const removedCount = missingRowsRef.current.filter((row) => deviceIds.includes(row.ninjaDevice.id)).length;
+    snapshotEpoch.current++;
+    const removed = missingRowsRef.current.filter((row) => deviceIds.includes(row.ninjaDevice.id));
     missingRowsRef.current = missingRowsRef.current.filter((row) => !deviceIds.includes(row.ninjaDevice.id));
-    setMissingReftabRows((previous) => previous.filter((row) => !deviceIds.includes(row.ninjaDevice.id)));
+    setMissingReftabRows(missingRowsRef.current);
     setSelectedMissing((previous) => {
       const next = new Set(previous);
       for (const id of deviceIds) next.delete(id);
       return next;
     });
     setSummary((previous) => previous ? {
-      ...previous, missingReftabCount: Math.max(0, previous.missingReftabCount - removedCount),
+      ...previous, missingReftabCount: Math.max(0, previous.missingReftabCount - removed.length),
+      unresolvedNinjaOwnerCount: Math.max(0, previous.unresolvedNinjaOwnerCount - removed.filter((row) => row.ownerStatus === "unresolved").length),
+      inactiveNinjaOwnerCount: Math.max(0, previous.inactiveNinjaOwnerCount - removed.filter((row) => row.ownerStatus === "inactive").length),
     } : previous);
   }, []);
+  const missingAssetImported = useCallback((id: string) => reserveDecommissions([id]), [reserveDecommissions]);
 
   async function exportReport() {
     setExporting(true);
@@ -206,29 +201,40 @@ export default function OwnerReconciliationPage() {
     }
   }
 
+  const applyReview = useCallback((data: ApiResponse) => {
+    revision.current = data.revision;
+    lastFullRead.current = Date.now();
+    const mismatchIds = new Set(data.rows.map((row) => row.id));
+    const missingIds = new Set(data.missingReftabRows.map((row) => row.ninjaDevice.id));
+    setSelected((previous) => new Set([...previous].filter((id) => mismatchIds.has(id))));
+    setSelectedMissing((previous) => new Set([...previous].filter((id) => missingIds.has(id))));
+    setCategoryModalRow((row) => row && missingIds.has(row.ninjaDevice.id) ? row : null);
+    setDecommissionCandidate((row) => row && missingIds.has(row.ninjaDevice.id) ? row : null);
+    setRows(data.rows);
+    missingRowsRef.current = data.missingReftabRows;
+    setMissingReftabRows(data.missingReftabRows);
+    setSummary(data.summary);
+    setSavedActions(data.savedActions);
+    setCache(data.cache ?? null);
+    setDeferHours(data.deferHours ?? 24);
+  }, []);
   const load = useCallback(async (refresh = false) => {
+    const epoch = ++snapshotEpoch.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/admin/owner-reconciliation${refresh ? "?refresh=1" : ""}`, { cache: "no-store" });
+      const res = await fetch(`/api/admin/owner-reconciliation?view=manual${refresh ? "&refresh=1" : ""}`, { cache: "no-store" });
       const data = await readResponseJson(res);
       if (!res.ok) throw new Error(responseErrorMessage(data, "Failed to load owner reconciliation"));
-      const response = data as ApiResponse;
-      setSelected(new Set());
-      setSelectedMissing(new Set());
-      setRows(response.rows);
-      setMissingReftabRows(response.missingReftabRows);
-      setSummary(response.summary);
-      setSavedActions(response.savedActions);
-      setCache(response.cache ?? null);
-      setDeferHours(response.deferHours ?? 24);
+      if (epoch !== snapshotEpoch.current) return;
+      applyReview(data as ApiResponse);
       if (refresh) setMessage("Reconciliation data recalculated.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Failed to load owner reconciliation");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyReview]);
 
   useEffect(() => {
     if (!isLoggedIn()) {
@@ -299,30 +305,34 @@ export default function OwnerReconciliationPage() {
     missingReftabRecipient(row) || decommissionEligibility(row.ninjaDevice).eligible);
   const busy = houseImportBusy || approvingId !== null;
   useEffect(() => {
-    if (busy || loading) return;
+    if (loading) return;
     const controller = new AbortController();
     let active = false;
-    const timer = setInterval(async () => {
+    async function poll() {
       if (active || document.hidden) return;
       active = true;
+      const epoch = snapshotEpoch.current;
       try {
-        const response = await fetch("/api/admin/owner-reconciliation", { cache: "no-store", signal: controller.signal });
-        if (!response.ok) return;
+        const params = new URLSearchParams({ view: "manual" });
+        if (revision.current && Date.now() - lastFullRead.current < 60_000) params.set("since", revision.current);
+        const response = await fetch(`/api/admin/owner-reconciliation?${params}`, { cache: "no-store", signal: controller.signal });
+        if (!response.ok || response.status === 204) return;
         const data = await response.json() as ApiResponse;
-        if (controller.signal.aborted) return;
-        setRows(data.rows);
-        setMissingReftabRows(data.missingReftabRows);
-        setSummary(data.summary);
-        setSavedActions(data.savedActions);
-        setCache(data.cache ?? null);
-        setSelected((previous) => new Set([...previous].filter((id) => data.rows.some((row) => row.id === id))));
-        setSelectedMissing((previous) => new Set([...previous].filter((id) => data.missingReftabRows.some((row) => row.ninjaDevice.id === id))));
+        if (!controller.signal.aborted && epoch === snapshotEpoch.current) applyReview(data);
       } catch {
         // A background refresh must not interrupt an active review.
       } finally { active = false; }
-    }, 10_000);
-    return () => { controller.abort(); clearInterval(timer); };
-  }, [busy, loading]);
+    }
+    const timer = setInterval(poll, 2_000);
+    window.addEventListener("focus", poll);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", poll);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [applyReview, loading]);
   const blocked = busy || categoryModalRow !== null || decommissionCandidate !== null;
   function acquireAction() {
     if (actionLock.current) return false;
@@ -348,7 +358,7 @@ export default function OwnerReconciliationPage() {
     if (decision) {
       reason = window.prompt(`Reason for ${decision === "DEFER" ? "deferring" : "sending to the correction queue"} ${targets.length} selected item(s):`);
       if (reason === null) return;
-    } else if (!window.confirm(`Reconcile ${targets.length} item(s) in Reftab? Each asset will be checked in from its current owner and checked out to its listed recipient.\n\n${targets.map((row) => `${row.assetTag}: ${row.reftabOwner?.email ?? row.reftabOwnerEmployeeId} -> ${missingReftabRecipient(row)?.email ?? row.ninjaOwner.email}`).join("\n")}`)) return;
+    } else if (!window.confirm(`Queue owner changes for ${targets.length} item(s)? The background worker will check each asset in from its current owner and check it out to the listed recipient.\n\n${targets.map((row) => `${row.assetTag}: ${row.reftabOwner?.email ?? row.reftabOwnerEmployeeId} -> ${missingReftabRecipient(row)?.email ?? row.ninjaOwner.email}`).join("\n")}`)) return;
     if (!acquireAction()) return;
     setApprovingId(targets[0].id);
     setError(null);
@@ -357,21 +367,20 @@ export default function OwnerReconciliationPage() {
     try {
       const outcome = await runReconciliationBatch(targets, async (row) => {
         setApprovingId(row.id);
-        setProgress(`Processing ${completed + 1} of ${targets.length}: ${row.assetTag}. Saving decisions; execution continues in the background.`);
+        setProgress(`Saving decision ${completed + 1} of ${targets.length} for ${row.assetTag}.`);
         const { res, data } = await postJsonWithTimeout({
           action: decision ? "record-decision" : "reassign-owner",
           assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id,
+          ownerEmail: missingReftabRecipient(row)?.email,
           ...(decision ? { decision, reason } : {}),
         });
         if (!res.ok) throw new Error(responseErrorMessage(data, "Reconciliation action failed"));
       }, (row) => {
         completed++;
+        snapshotEpoch.current++;
         setRows((previous) => previous.filter((item) => item.id !== row.id));
         setSelected((previous) => { const next = new Set(previous); next.delete(row.id); return next; });
-        setSummary((previous) => previous ? {
-          ...previous, mismatchCount: Math.max(0, previous.mismatchCount - 1),
-        } : previous);
-        reportResult(row.assetTag, decision === "DEFER" ? "Review deferred." : decision ? "Sent to the inventory correction queue." : `Decision saved: queue owner change to ${missingReftabRecipient(row)?.email ?? row.ninjaOwner.email}.`);
+        reportResult(row.assetTag, decision === "DEFER" ? "Review deferred." : decision ? "Sent to the inventory correction queue." : `Queued owner change to ${missingReftabRecipient(row)?.email ?? row.ninjaOwner.email}.`);
       }, (row, cause) => {
         const detail = cause instanceof Error ? cause.message : "Action failed";
         reportResult(row.assetTag, detail, true);
@@ -404,6 +413,7 @@ export default function OwnerReconciliationPage() {
         action: "add-missing-asset",
         assetTag: row.assetTag,
         ninjaDeviceId: row.ninjaDevice.id,
+        ownerEmail: recipient.email,
         categoryId,
       });
       if (!res.ok) throw new Error(responseErrorMessage(data, "Failed to add Reftab asset"));
@@ -446,7 +456,7 @@ export default function OwnerReconciliationPage() {
     if (actionLock.current || blocked) return;
     const recipient = missingReftabRecipient(row);
     if (!recipient) return;
-    const confirmed = window.confirm(`Add ${row.assetTag} to Reftab and loan it to ${recipient.email}?`);
+    const confirmed = window.confirm(`Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient.email}?`);
     if (!confirmed) return;
     await submitMissing(row);
   }
@@ -495,6 +505,11 @@ export default function OwnerReconciliationPage() {
         <a href="/admin/reconciliation-actions" className="font-semibold underline">{savedActions!.outstanding} saved action(s) in Actions &amp; Audit</a>
         <p>{savedActions!.retrying} awaiting retry after a failed attempt · {savedActions!.held} awaiting verification or approval review.
           {" "}Saved actions are excluded from Ownership Review and its counts. Their decisions remain saved until completion or an explicit return to review.</p>
+        {savedActions?.matched && <details className="mt-2">
+          <summary className="cursor-pointer">{savedActions.matched.mismatches.length + savedActions.matched.missing.length} items from this inventory comparison already have a queued action</summary>
+          <p>Owner mismatches ({savedActions.matched.mismatches.length}): {savedActions.matched.mismatches.join(", ") || "None"}</p>
+          <p>Missing from Reftab ({savedActions.matched.missing.length}): {savedActions.matched.missing.join(", ") || "None"}</p>
+        </details>}
       </div>}
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error}</div>}
       {message && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-800">{message}</div>}
@@ -505,7 +520,7 @@ export default function OwnerReconciliationPage() {
             <summary className="cursor-pointer">Action results ({results.length})</summary>
             <ul className="mt-2 max-h-40 overflow-y-auto space-y-1">
               {results.map((result, index) => <li key={index} className={result.failed ? "text-red-700" : "text-emerald-800"}>
-                <strong>{result.assetTag}</strong> · {result.failed ? "Needs review: " : "Completed: "}{result.detail}
+                <strong>{result.assetTag}</strong> · {result.failed ? "Needs review: " : "Decision saved: "}{result.detail}
               </li>)}
             </ul>
           </details>}
@@ -538,7 +553,7 @@ export default function OwnerReconciliationPage() {
           <span>{rows.filter((row) => selected.has(row.id)).length} selected across all pages</span>
           <button type="button" className="btn-secondary" disabled={blocked} onClick={() => setSelected(new Set(filteredRows.map((row) => row.id)))}>Select all filtered ({filteredRows.length})</button>
           <button type="button" className="btn-secondary" disabled={blocked || !selected.size} onClick={() => setSelected(new Set())}>Clear selection</button>
-          <button type="button" className="btn-secondary" disabled={blocked || !selected.size} onClick={() => void performOwnerActions(rows.filter((row) => selected.has(row.id)))}>Reconcile selected</button>
+          <button type="button" className="btn-secondary" disabled={blocked || !selected.size} onClick={() => void performOwnerActions(rows.filter((row) => selected.has(row.id)))}>Queue selected owner changes</button>
           {(["NO", "UNSURE", "DEFER"] as const).map((decision) => <button key={decision} type="button" className="btn-secondary" disabled={blocked || !selected.size}
             onClick={() => void performOwnerActions(rows.filter((row) => selected.has(row.id)), decision)}>
             {decision === "NO" ? "No" : decision === "UNSURE" ? "Unsure" : "Defer"} selected
@@ -599,7 +614,7 @@ export default function OwnerReconciliationPage() {
                         className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                         title="Yes, assign this asset to the suggested person"
                       >
-                        {approvingId === row.id ? "Processing..." : "Yes"}
+                        {approvingId === row.id ? "Saving..." : "Queue owner change"}
                       </button>
                       <button
                         type="button"
@@ -749,7 +764,7 @@ export default function OwnerReconciliationPage() {
                       className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
                       title={missingReftabRecipient(row) ? `Create and loan to ${missingReftabRecipient(row)!.email}` : ownerStatusLabel(row.ownerStatus)}
                     >
-                      {approvingId === row.id ? "Adding" : "Add to Reftab"}
+                      {approvingId === row.id ? "Saving..." : "Queue import"}
                     </button>
                     {decommissionEligibility(row.ninjaDevice).eligible && <button type="button"
                       disabled={blocked} onClick={() => setDecommissionCandidate(row)}
@@ -828,7 +843,7 @@ export default function OwnerReconciliationPage() {
                 disabled={categoryLoading || !selectedCategoryId || approvingId === categoryModalRow.id}
                 className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
-                {approvingId === categoryModalRow.id ? "Adding" : "Create Asset"}
+                {approvingId === categoryModalRow.id ? "Saving..." : "Queue import"}
               </button>
             </div>
           </div>

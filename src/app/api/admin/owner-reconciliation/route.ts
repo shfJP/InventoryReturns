@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { getOwnerReconciliationRow } from "@/lib/owner-reconciliation";
+import { missingReftabRecipient } from "@/lib/missing-reftab-policy";
 import { fetchReftabCategories } from "@/lib/ref-tab";
-import { getCachedOwnerReconciliationResult, invalidateOwnerReconciliationCache } from "@/lib/owner-reconciliation-cache";
+import { getCachedOwnerReconciliationResult, getSavedReviewRow } from "@/lib/owner-reconciliation-cache";
+import { assertReviewAvailable, deferHours, hidesReviewedItem, lockReviewItem, markReviewChanged, reservedJobsSince, ReviewConflict, reviewRevision } from "@/lib/ownership-review";
 import { getAccessProfile } from "@/lib/access-control";
 import { enqueueReconciliation, outstandingJobStatuses } from "@/lib/reconciliation-jobs";
-import { scopeReconciliation, excludeReservedReconciliation } from "@/lib/reconciliation-scope";
+import { scopeReconciliation, excludeReservedReconciliation, matchedQueueRows } from "@/lib/reconciliation-scope";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -51,13 +52,15 @@ export async function GET(req: NextRequest) {
       const job = await prisma.reconciliationJob.findFirst({
         where: { assetTag, ninjaDeviceId, status: { in: outstandingJobStatuses } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        select: { id: true, status: true, action: true, error: true },
+        select: { id: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },
       });
       if (!job) return NextResponse.json({ error: "No outstanding reconciliation job found" }, { status: 404 });
       return NextResponse.json({
         jobId: job.id,
         status: job.status,
         action: job.action,
+        recipientEmail: job.recipientEmail,
+        categoryId: job.categoryId,
         error: job.error,
       }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -106,24 +109,29 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ categories });
     }
 
+    // Read the revision before the list so a concurrent commit will trigger
+    // another refresh even if this response observed the earlier state.
+    const revision = await reviewRevision();
+    if (revision === req.nextUrl.searchParams.get("since")) {
+      return new NextResponse(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+    }
     const cached = await getCachedOwnerReconciliationResult(req.nextUrl.searchParams.get("refresh") === "1");
     const automated = req.nextUrl.searchParams.get("view") === "automated";
-    const reservations = await prisma.reconciliationJob.findMany({ where: { OR: [
-      { status: { in: outstandingJobStatuses } },
-      { status: "SUCCEEDED", completedAt: { gte: new Date(cached.generatedAt) } },
-    ] }, select: { ninjaDeviceId: true, assetTag: true, status: true } });
+    const reservations = await prisma.reconciliationJob.findMany({ where: reservedJobsSince(new Date(cached.generatedAt)), select: { ninjaDeviceId: true, assetTag: true, status: true } });
     // A saved decommission reserves the device immediately, including failed
     // and retryable records. Staff should resolve the saved action in
     // Actions & Audit instead of seeing the device reappear as new review
     // work after a timeout or external API failure.
-    const decommissions = await prisma.hardwareDecommission.findMany({ select: { ninjaDeviceId: true } });
+    const decommissions = await prisma.hardwareDecommission.findMany({ select: { ninjaDeviceId: true, assetTag: true } });
+    const originalList = scopeReconciliation(cached.result, req.nextUrl.searchParams.get("view") === "no-owner-signal" ? "no-owner-signal" : automated);
+    const outstanding = reservations.filter((item) => outstandingJobStatuses.includes(item.status));
     const scoped = excludeReservedReconciliation(
-      scopeReconciliation(cached.result, req.nextUrl.searchParams.get("view") === "no-owner-signal" ? "no-owner-signal" : automated),
+      originalList,
       new Set([...reservations, ...decommissions].map((item) => item.ninjaDeviceId)),
-      new Set(reservations.map((item) => item.assetTag)));
+      new Set([...reservations, ...decommissions].map((item) => item.assetTag)));
     const automationRun = automated ? await prisma.appSetting.findUnique({ where: { key: "scheduled-maintenance:last-run" } }) : null;
     const decisions = await prisma.reconciliationDecision.findMany({
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: { assetTag: true, ninjaDeviceId: true, decision: true, createdAt: true, reason: true },
     });
     const latestDecisionByKey = new Map<string, typeof decisions[number]>();
@@ -131,30 +139,25 @@ export async function GET(req: NextRequest) {
       const key = `${decision.assetTag}\u0000${decision.ninjaDeviceId}`;
       if (!latestDecisionByKey.has(key)) latestDecisionByKey.set(key, decision);
     }
-    const deferHours = Math.max(Number(process.env.RECONCILIATION_DEFER_HOURS) || 24, 1);
-    const deferCutoff = Date.now() - deferHours * 60 * 60 * 1_000;
-    const suppressesRow = (decision: typeof decisions[number] | undefined) =>
-      Boolean(
-        decision &&
-        (["NO", "UNSURE"].includes(decision.decision) || (decision.decision === "DEFER" && decision.createdAt.getTime() > deferCutoff)),
-      );
     const includeDecided = req.nextUrl.searchParams.get("includeDecided") === "1";
     const rows = includeDecided
       ? scoped.rows
-      : scoped.rows.filter((row) => automated || !suppressesRow(latestDecisionByKey.get(`${row.assetTag}\u0000${row.ninjaDevice.id}`)));
+      : scoped.rows.filter((row) => automated || !hidesReviewedItem(latestDecisionByKey.get(`${row.assetTag}\u0000${row.ninjaDevice.id}`)));
     return NextResponse.json({
       ...scoped,
       savedActions: {
-        outstanding: reservations.filter((item) => outstandingJobStatuses.includes(item.status)).length,
+        outstanding: outstanding.length,
+        matched: matchedQueueRows(originalList, outstanding),
         retrying: reservations.filter((item) => item.status === "FAILED").length,
         held: reservations.filter((item) => ["REVIEW_REQUIRED", "BLOCKED"].includes(item.status)).length,
       },
       automationRun: automationRun ? JSON.parse(automationRun.value) : null,
       rows,
+      ...(req.nextUrl.searchParams.get("view") === "manual" ? { reportItems: undefined } : {}),
       summary: { ...scoped.summary, mismatchCount: rows.length },
       count: rows.length,
       decisionCount: latestDecisionByKey.size,
-      deferHours,
+      revision, deferHours: deferHours(),
       cache: { generatedAt: cached.generatedAt, expiresAt: cached.expiresAt, hit: cached.cacheHit },
     });
   } catch (e) {
@@ -185,15 +188,17 @@ export async function POST(req: NextRequest) {
       if (!parsed.data.decision) {
         return NextResponse.json({ error: "Decision is required" }, { status: 400 });
       }
-      const row = await getOwnerReconciliationRow(parsed.data.assetTag, parsed.data.ninjaDeviceId);
-      if (!row) {
-        return NextResponse.json({ error: "No current reconciliation row found" }, { status: 404 });
+      const { row, generatedAt } = await getSavedReviewRow("rows", parsed.data.assetTag, parsed.data.ninjaDeviceId);
+      if (parsed.data.ownerEmail && missingReftabRecipient(row)?.email !== parsed.data.ownerEmail) {
+        throw new ReviewConflict("The proposed owner changed. Refresh Ownership Review.");
       }
       if (parsed.data.decision === "YES") {
         return NextResponse.json({ error: "Use reassign-owner to approve and write the ownership change to Reftab." }, { status: 400 });
       }
       const decisionValue = parsed.data.decision;
       const saved = await prisma.$transaction(async (tx) => {
+        await lockReviewItem(tx, parsed.data);
+        await assertReviewAvailable(tx, parsed.data, new Date(generatedAt));
         let correctionRequestId: string | null = null;
         if (parsed.data.decision === "NO" || parsed.data.decision === "UNSURE") {
           const correction = await tx.correctionRequest.create({
@@ -253,14 +258,21 @@ export async function POST(req: NextRequest) {
             correctionRequestId, completedAt: new Date(),
           }
         });
+        await markReviewChanged(tx);
         return { decision, correctionRequestId };
       });
       return NextResponse.json({ ok: true, ...saved });
     }
 
-    const job = await enqueueReconciliation({ ...parsed.data, action: parsed.data.action }, actor);
+    const review = await getSavedReviewRow(parsed.data.action === "reassign-owner" ? "rows" : "missingReftabRows",
+      parsed.data.assetTag, parsed.data.ninjaDeviceId);
+    if (parsed.data.ownerEmail && missingReftabRecipient(review.row)?.email !== parsed.data.ownerEmail) {
+      throw new ReviewConflict("The proposed owner changed. Refresh Ownership Review.");
+    }
+    const job = await enqueueReconciliation({ ...parsed.data, action: parsed.data.action }, actor, review);
     return NextResponse.json({ jobId: job.id, status: job.status }, { status: 202 });
   } catch (e) {
+    if (e instanceof ReviewConflict) return NextResponse.json({ error: e.message }, { status: 409 });
     console.error("[owner-reconciliation] POST failed", e);
     return NextResponse.json({ error: e instanceof Error ? e.message : "Owner reconciliation failed" }, { status: 500 });
   }

@@ -1,3 +1,4 @@
+import { lockReviewItem, markReviewChanged } from "./ownership-review";
 import { prisma } from "./db";
 
 const externalActions = ["reassign-owner", "add-missing-asset", "decommission-missing-asset"];
@@ -35,8 +36,7 @@ export async function restoreHistoricalReconciliationJobs() {
       if (audit.jobId || !["FAILED", "PENDING", "REVIEW_REQUIRED"].includes(audit.status)) continue;
       if (audit.status === "PENDING" && audit.createdAt.getTime() > Date.now() - 5 * 60_000) continue;
       const adopted = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('reconciliation-queue'), hashtext(${audit.ninjaDeviceId}))`;
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('reconciliation-queue-asset'), hashtext(${audit.assetTag}))`;
+        await lockReviewItem(tx, audit);
         const existing = await tx.reconciliationJob.findFirst({ where: {
           OR: [{ ninjaDeviceId: audit.ninjaDeviceId }, { assetTag: audit.assetTag }],
         } });
@@ -68,6 +68,7 @@ export async function restoreHistoricalReconciliationJobs() {
           notes: `Recovered earlier ${audit.status} attempt into Actions & Audit (${status}). Original decision retained; excluded from Ownership Review.`,
           completedAt: new Date(),
         } });
+        await markReviewChanged(tx);
         return true;
       });
       if (adopted) restored++;

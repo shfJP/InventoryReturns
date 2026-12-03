@@ -56,3 +56,16 @@ export function excludeReservedReconciliation(result: OwnerReconciliationResult,
     inactiveNinjaOwnerCount: countOwners("inactive", "Inactive owner"),
   } };
 }
+
+// Count review rows, not jobs. A historical retry or a match on both keys
+// still accounts for the original item only once.
+export function matchedQueueRows(list: OwnerReconciliationResult, jobs: { ninjaDeviceId: string; assetTag: string }[]) {
+  const devices = new Set(jobs.map((job) => job.ninjaDeviceId));
+  const assets = new Set(jobs.map((job) => job.assetTag));
+  const matched = (row: OwnerReconciliationRow | MissingReftabAssetRow) =>
+    devices.has(row.ninjaDevice.id) || assets.has(row.assetTag);
+  return {
+    mismatches: list.rows.filter(matched).map((row) => row.assetTag),
+    missing: list.missingReftabRows.filter(matched).map((row) => row.assetTag),
+  };
+}

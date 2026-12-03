@@ -22,7 +22,7 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
   const eligibleRows = rows.filter((row) => selectedMode ? Boolean(missingReftabRecipient(row)) : isHouseNinjaLogin(row.ninjaOwnerRaw));
   const started = useRef(false);
   const dialogId = selectedMode ? "selected-import" : "house-import";
-  const [targets, setTargets] = useState<MissingReftabAssetRow[] | null>(null);
+  const [savedTargets, setTargets] = useState<MissingReftabAssetRow[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryId, setCategoryId] = useState("");
   const [categoryLoading, setCategoryLoading] = useState(false);
@@ -30,6 +30,9 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
   const [attempted, setAttempted] = useState(false);
   const [added, setAdded] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  const eligibleIds = new Set(eligibleRows.map((row) => row.id));
+  const targets = started.current ? savedTargets : savedTargets?.filter((row) => eligibleIds.has(row.id));
 
   async function open() {
     if (disabled || !eligibleRows.length || !acquire()) return;
@@ -56,17 +59,18 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
 
   async function start() {
     if (!targets?.length || started.current) return;
+    setTargets(targets);
     started.current = true;
     setRunning(true);
     setAttempted(true);
     setError(null);
     try {
-      await runReconciliationBatch(targets, async (row) => {
+      const outcome = await runReconciliationBatch(targets, async (row) => {
         const { res, data } = await enqueueReconciliationAction({
           action: "add-missing-asset", assetTag: row.assetTag,
-          ninjaDeviceId: row.ninjaDevice.id, categoryId: categoryId || undefined,
+          ninjaDeviceId: row.ninjaDevice.id, ownerEmail: missingReftabRecipient(row)?.email, categoryId: categoryId || undefined,
         });
-        if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not create and loan the asset.");
+        if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not queue the import.");
       }, (row) => {
         setAdded((value) => value + 1);
         onImported(row.ninjaDevice.id);
@@ -76,6 +80,11 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
         setError(`Stopped at ${row.assetTag}: ${detail} Check audit history and Reftab before retrying. Remaining devices were not processed.`);
         onResult(row.assetTag, detail, true);
       });
+      if (!outcome.stopped) {
+        setTargets(null);
+        release();
+        onBusyChange(false);
+      }
     } finally {
       setRunning(false);
       onAttempt();
@@ -133,9 +142,9 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
               <button type="button" disabled={running} onClick={close} className="btn-secondary disabled:opacity-50">
                 {attempted ? "Close" : "Cancel"}
               </button>
-              {!attempted && <button type="button" onClick={() => void start()} disabled={categoryLoading}
+              {!attempted && <button type="button" onClick={() => void start()} disabled={categoryLoading || !targets.length}
                 className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50">
-                Create and loan {targets.length} devices
+                Queue {targets.length} imports
               </button>}
             </div>
           </div>

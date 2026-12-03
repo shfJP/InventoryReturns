@@ -77,6 +77,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
   const failedLabelLookup = review?.status === "FAILED" && /status label|Decommissioned status ID/i.test(review.error ?? "");
 
   useEffect(() => {
+    if (!showList) return;
     const controller = new AbortController();
     setLoading(true);
     void (async () => {
@@ -99,7 +100,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
       }
     })();
     return () => controller.abort();
-  }, [page, reload, onReserved, refreshKey]);
+  }, [page, reload, onReserved, refreshKey, showList]);
 
   useEffect(() => {
     if (!candidate) return;
@@ -176,7 +177,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Decommission action failed");
       // Reload durable state after failures, including requests whose result is uncertain.
-      if (review || candidate) {
+      if (showList && (review || candidate)) {
         try {
           const data = await requestDecommission({ action: "status", ...(review ? { id: review.id } : { ninjaDeviceId: candidate!.ninjaDevice.id }) });
           if (data.workflow) {
@@ -196,6 +197,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
 
   return (
     <>
+      {!showList && !modalOpen && message && <p role="status" className="text-sm text-emerald-800">{message}</p>}
       {showList && <section className="overflow-hidden rounded-lg border border-[var(--border)] bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--table-header-bg)] px-4 py-3">
           <div>
@@ -279,7 +281,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
           <button type="button" className="btn-secondary" disabled={busy} onClick={close}>{review && confirmable(review) ? "Review later" : "Close"}</button>
           {candidate && <button type="button" className="btn-primary" disabled={busy || categoryLoading || !category}
             onClick={() => void act({ action: "create", ninjaDeviceId: candidate.ninjaDevice.id, assetTag: candidate.assetTag, categoryId: category })}>
-            {busy ? "Creating..." : "Create Decommissioned asset"}
+            {busy ? "Saving..." : "Queue decommission"}
           </button>}
           {failedLabelLookup && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void checkStatusLabel()}>Check Reftab label</button>}
           {review?.status === "FAILED" && onFindSavedAction && <button type="button" className="btn-primary" disabled={busy} onClick={() => {

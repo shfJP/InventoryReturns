@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAccessProfile } from "@/lib/access-control";
 import { prisma } from "@/lib/db";
+import { markReviewChanged } from "@/lib/ownership-review";
 
 export const dynamic = "force-dynamic";
 const schema = z.object({ id: z.string().min(1), action: z.enum(["retry", "cancel"]),
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest) {
         notes: action === "retry" ? `Requested a retry${categoryId ? ` with category ${categoryId}` : ""}. Original approval retained.`
           : "Returned the saved action to Ownership Review.", completedAt: new Date(),
       } });
+      await markReviewChanged(tx);
     });
     return NextResponse.json({ ok: true });
   } catch (error) {

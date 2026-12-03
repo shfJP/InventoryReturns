@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { excludeReservedReconciliation, scopeReconciliation } from "./reconciliation-scope";
+import { excludeReservedReconciliation, matchedQueueRows, scopeReconciliation } from "./reconciliation-scope";
 import type { OwnerReconciliationResult, OwnerReconciliationRow, MissingReftabAssetRow } from "./owner-reconciliation";
 
 function owner(id: string, name: string, raw: string) {
@@ -10,6 +10,20 @@ function owner(id: string, name: string, raw: string) {
 function missing(id: string, name: string, raw: string) {
   return owner(id, name, raw) as unknown as MissingReftabAssetRow;
 }
+
+test("existing queue entries account for each manual item once, including rematched assets", () => {
+  const manual = scopeReconciliation({
+    rows: [owner("asset-1", "PC", "alice"), owner("auto", "PC-LT", "bob")],
+    missingReftabRows: [missing("device-2", "PC", "alice"), missing("open", "PC", "bob")],
+    reportItems: [], summary: {},
+  } as unknown as OwnerReconciliationResult, false);
+  assert.deepEqual(matchedQueueRows(manual, [
+    { ninjaDeviceId: "former-device", assetTag: "asset-1" },
+    { ninjaDeviceId: "asset-1", assetTag: "asset-1" },
+    { ninjaDeviceId: "device-2", assetTag: "former-tag" },
+    { ninjaDeviceId: "auto", assetTag: "auto" },
+  ]), { mismatches: ["asset-1"], missing: ["device-2"] });
+});
 
 test("saved approvals leave review and all remediation counts without changing the source snapshot", () => {
   const result = {

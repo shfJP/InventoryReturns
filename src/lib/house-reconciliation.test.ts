@@ -74,7 +74,7 @@ before(async () => {
       update: async ({ where, data }: RecordData) => Object.assign(audits.find((audit) => audit.id === where.id)!, data),
     },
     reconciliationDecision: { create: async ({ data }: RecordData) => { const decision = { ...data, id: String(decisions.length) }; decisions.push(decision); return decision; } },
-    appSetting: { deleteMany: async () => ({ count: 1 }) },
+    appSetting: { upsert: async () => ({ count: 1 }) },
     $queryRaw: async () => [],
   };
   globals.prisma = { ...models, $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(models) };

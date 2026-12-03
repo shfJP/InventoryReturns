@@ -17,6 +17,7 @@ const attempt = {
   createdAt: new Date("2026-11-25T15:00:00Z"), completedAt: new Date("2026-11-25T15:01:00Z"),
 };
 const db = {
+  appSetting: { upsert: async () => ({}) },
   $queryRaw: async () => [],
   $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
   reconciliationAudit: {

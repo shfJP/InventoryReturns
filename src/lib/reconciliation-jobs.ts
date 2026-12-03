@@ -1,13 +1,15 @@
 import { prisma } from "./db";
 import { reconcileOwner } from "./reconcile-owner";
 import { addMissingReftabAsset } from "./missing-reftab-asset";
-import { getOwnerReconciliationRow, getMissingReftabAssetRow } from "./owner-reconciliation";
+import { getOwnerReconciliationRow, getMissingReftabAssetRow, type OwnerReconciliationRow, type MissingReftabAssetRow } from "./owner-reconciliation";
 import { missingReftabRecipient } from "./missing-reftab-policy";
 import { startHardwareDecommission } from "./hardware-decommission";
 import { approvedRecipientMatches, failedJobStatus, retryAt } from "./reconciliation-queue-policy";
 import { syncReftabToDb, verifyReftabQueuedOwner } from "./ref-tab";
 import { verifyHardwareDecommission } from "./hardware-decommission";
 import { invalidateOwnerReconciliationCache } from "./owner-reconciliation-cache";
+import { assertReviewAvailable, lockReviewItem, markReviewChanged, outstandingJobStatuses, ReviewConflict } from "./ownership-review";
+export { outstandingJobStatuses } from "./ownership-review";
 
 export const RECONCILIATION_WORKER_KEY = "reconciliation-worker-heartbeat";
 type JobInput = {
@@ -17,7 +19,6 @@ type JobInput = {
   categoryId?: string;
 };
 type Actor = { actorEmployeeId: string; actorName: string; actorEmail: string | null };
-export const outstandingJobStatuses = ["QUEUED", "RUNNING", "FAILED", "REVIEW_REQUIRED", "BLOCKED"];
 
 // An interrupted worker can stop before creating its external-write audit.
 // Recover only when there is proof no external write was started for this job.
@@ -25,7 +26,7 @@ export async function recoverUnstartedReconciliation(id: string) {
   return prisma.$transaction(async (tx) => {
     const job = await tx.reconciliationJob.findUniqueOrThrow({ where: { id } });
     if (job.status !== "REVIEW_REQUIRED") return false;
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
     const externalActions = ["reassign-owner", "add-missing-asset", "decommission-missing-asset"];
     const started = await tx.reconciliationAudit.findFirst({ where: {
       action: { in: externalActions },
@@ -79,29 +80,30 @@ export async function verifyQueuedReconciliation(id: string) {
   });
 }
 
-export async function enqueueReconciliation(input: JobInput, actor: Actor) {
-  // Read local inventory only: saving a decision must not depend on Reftab uptime.
-  const row = input.action === "reassign-owner"
+export async function enqueueReconciliation(input: JobInput, actor: Actor,
+  review?: { row: OwnerReconciliationRow | MissingReftabAssetRow; generatedAt: string }) {
+  const row = review?.row ?? (input.action === "reassign-owner"
     ? await getOwnerReconciliationRow(input.assetTag, input.ninjaDeviceId)
-    : await getMissingReftabAssetRow(input.ninjaDeviceId);
+    : await getMissingReftabAssetRow(input.ninjaDeviceId));
   if (!row || row.assetTag !== input.assetTag) throw new Error("The inventory changed. Refresh before submitting this action.");
   const recipient = input.action === "decommission-missing-asset" ? null : missingReftabRecipient(row);
   if (input.action !== "decommission-missing-asset" && !recipient) throw new Error("No active recipient is available for this device.");
   if (input.action === "decommission-missing-asset" && !input.categoryId) throw new Error("Select a category for this decommission.");
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('reconciliation-queue'), hashtext(${input.ninjaDeviceId}))`;
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('reconciliation-queue-asset'), hashtext(${input.assetTag}))`;
+    await lockReviewItem(tx, input);
     const existing = await tx.reconciliationJob.findFirst({ where: {
       OR: [{ assetTag: input.assetTag }, { ninjaDeviceId: input.ninjaDeviceId }],
       status: { in: outstandingJobStatuses },
     } });
     if (existing) {
-      if (existing.action !== input.action || existing.recipientEmail !== (recipient?.email ?? null) ||
+      if (existing.assetTag !== input.assetTag || existing.ninjaDeviceId !== input.ninjaDeviceId ||
+          existing.action !== input.action || existing.recipientEmail !== (recipient?.email ?? null) ||
           existing.categoryId !== (input.categoryId ?? null)) {
-        throw new Error(`This item already has a saved action (${existing.id}). Review it in Actions & Audit.`);
+        throw new ReviewConflict(`This item already has a saved action (${existing.id}). Review it in Actions & Audit.`);
       }
       return existing;
     }
+    if (review) await assertReviewAvailable(tx, input, new Date(review.generatedAt));
     // Accept decisions even when the worker is offline; the durable queue waits.
     const saved = await tx.reconciliationJob.create({ data: {
       action: input.action, assetTag: input.assetTag, ninjaDeviceId: input.ninjaDeviceId,
@@ -114,6 +116,7 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor) {
       notes: `Decision saved for ${input.action}${recipient ? ` to ${recipient.email}` : ""}. Execution pending.`,
       completedAt: new Date(),
     } });
+    await markReviewChanged(tx);
     return saved;
   });
 }
@@ -159,7 +162,7 @@ export async function processNextReconciliationJob() {
   let changedRecipient = false;
   try {
     const result = await prisma.$transaction(async (lock) => {
-      await lock.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
+      await lock.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
       const unfinished = await prisma.reconciliationAudit.findFirst({ where: {
         assetTag: job.assetTag,
         action: { in: ["reassign-owner", "add-missing-asset", "decommission-missing-asset"] },

@@ -83,14 +83,16 @@ export async function enqueueReconciliationAction(body: Record<string, unknown>)
     // action or the enqueue POST a second time.
     const assetTag = typeof body.assetTag === "string" ? body.assetTag.trim() : "";
     const ninjaDeviceId = typeof body.ninjaDeviceId === "string" ? body.ninjaDeviceId.trim() : "";
-    if (assetTag && ninjaDeviceId) {
+    if (assetTag && ninjaDeviceId && body.action !== "record-decision") {
       try {
         const lookup = await fetch(
           `/api/admin/owner-reconciliation?jobForAsset=1&assetTag=${encodeURIComponent(assetTag)}&ninjaDeviceId=${encodeURIComponent(ninjaDeviceId)}`,
-          { cache: "no-store" },
+          { cache: "no-store", signal: AbortSignal.timeout(10_000) },
         );
         const saved = await readReconciliationResponse(lookup);
-        if (lookup.ok && typeof saved.jobId === "string") {
+        if (lookup.ok && typeof saved.jobId === "string" && saved.action === body.action &&
+            (saved.categoryId ?? null) === (body.categoryId ?? null) &&
+            (!body.ownerEmail || saved.recipientEmail === body.ownerEmail)) {
           return {
             res: Response.json(saved, { status: 202 }),
             data: saved,

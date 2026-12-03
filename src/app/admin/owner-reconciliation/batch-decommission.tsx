@@ -19,7 +19,7 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
   onResult: (assetTag: string, detail: string, failed?: boolean) => void;
 }) {
   const eligible = rows.filter((row) => decommissionEligibility(row.ninjaDevice).eligible);
-  const [targets, setTargets] = useState<MissingReftabAssetRow[] | null>(null);
+  const [savedTargets, setTargets] = useState<MissingReftabAssetRow[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [category, setCategory] = useState("");
   const [loading, setLoading] = useState(false);
@@ -28,6 +28,9 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
   const [current, setCurrent] = useState("");
   const [error, setError] = useState<string | null>(null);
   const started = useRef(false);
+
+  const eligibleIds = new Set(eligible.map((row) => row.id));
+  const targets = started.current ? savedTargets : savedTargets?.filter((row) => eligibleIds.has(row.id));
 
   async function open() {
     if (disabled || !eligible.length || !acquire()) return;
@@ -52,11 +55,12 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
 
   async function start() {
     if (!targets?.length || !category || started.current) return;
+    setTargets(targets);
     started.current = true;
     setRunning(true);
     setError(null);
     try {
-      await runReconciliationBatch(targets, async (row) => {
+      const outcome = await runReconciliationBatch(targets, async (row) => {
         setCurrent(row.assetTag);
         const { res, data } = await enqueueReconciliationAction({
           action: "decommission-missing-asset", ninjaDeviceId: row.ninjaDevice.id,
@@ -72,6 +76,11 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
         setError(`Stopped at ${row.assetTag}: ${detail} Check Actions & Audit and Reftab before retrying. Remaining devices were not processed.`);
         onResult(row.assetTag, detail, true);
       });
+      if (!outcome.stopped) {
+        setTargets(null);
+        release();
+        onBusyChange(false);
+      }
     } finally {
       setRunning(false);
       setCurrent("");
@@ -108,7 +117,7 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
         {started.current && !running && <p className="text-sm">Review saved results under Actions & Audit.</p>}
         <div className="flex justify-end gap-3">
           <button className="btn-secondary" disabled={running || loading} onClick={close}>Close</button>
-          <button className="btn-primary" disabled={loading || !category || started.current} onClick={() => void start()}>{running ? "Processing..." : "Create Decommissioned assets"}</button>
+          <button className="btn-primary" disabled={loading || !category || !targets.length || started.current} onClick={() => void start()}>{running ? "Saving..." : "Queue decommissions"}</button>
         </div>
       </div>
     </div>}

@@ -68,6 +68,19 @@ test("keeps the uncertain-save error when no saved action can be found", async (
   assert.equal(request.mock.callCount(), 2);
 });
 
+for (const change of [{ action: "decommission-missing-asset" }, { categoryId: "2" }, { recipientEmail: "other@example.org" }]) {
+  test(`lost response cannot confirm another reviewer's ${Object.keys(change)[0]}`, async (t) => {
+    const action = "add-missing-asset", categoryId = "1", ownerEmail = "owner@example.org";
+    const request = t.mock.method(globalThis, "fetch", async (_input: string, init?: RequestInit) => {
+      if (init?.method === "POST") throw new Error("Lost response");
+      return Response.json({ jobId: "other", action, categoryId, recipientEmail: ownerEmail, ...change });
+    });
+    await assert.rejects(enqueueReconciliationAction({ assetTag: "A", ninjaDeviceId: "D", action, ownerEmail, categoryId }),
+      /Check Actions & Audit/);
+    assert.equal(request.mock.callCount(), 2);
+  });
+}
+
 test("a slow import can succeed after the old sixty-second deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let finish!: (response: Response) => void;

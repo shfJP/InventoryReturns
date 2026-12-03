@@ -26,7 +26,7 @@ const db = {
   ninjaOneDevice: { findMany: async () => [{ id: "2224", systemName: "TEST-PC", detailsJson: JSON.stringify({ lastLoggedOnUser: { userName: "7HILLS\\House" } }), loginObservations: [] }] },
   hardwareDecommission: { findMany: async () => [] },
   unresolvedCollection: { findMany: async () => [] },
-  appSetting: { findUnique: async () => heartbeat === null ? null : { value: heartbeat } },
+  appSetting: { upsert: async () => ({}), findUnique: async () => heartbeat === null ? null : { value: heartbeat } },
   reconciliationAudit: {
     findFirst: async () => { auditsRead++; return unfinished; },
     create: async ({data}: {data: Record<string, unknown>}) => { auditRecords.push(data); return {id: "audit-1", ...data}; },
