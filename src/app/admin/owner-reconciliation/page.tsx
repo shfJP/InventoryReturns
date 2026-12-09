@@ -138,6 +138,7 @@ export default function OwnerReconciliationPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [importOnly, setImportOnly] = useState(false);
   const [summary, setSummary] = useState<ApiResponse["summary"] | null>(null);
   const [savedActions, setSavedActions] = useState<ApiResponse["savedActions"]>();
   const [missingReftabRows, setMissingReftabRows] = useState<MissingReftabAssetRow[]>([]);
@@ -289,9 +290,11 @@ export default function OwnerReconciliationPage() {
 
   const filteredMissingRows = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return missingReftabRows;
-    return missingReftabRows.filter((row) =>
-      [
+    return missingReftabRows.flatMap((row) => {
+      const recipient = missingReftabRecipient(row);
+      const canDecommission = decommissionEligibility(row.ninjaDevice).eligible;
+      if (importOnly && (!recipient || canDecommission)) return [];
+      const matchesSearch = !normalized || [
         row.assetTag,
         row.serial,
         row.model,
@@ -303,12 +306,14 @@ export default function OwnerReconciliationPage() {
         deviceLabel(row),
       ]
         .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(normalized))
-    );
-  }, [query, missingReftabRows]);
+        .some((value) => String(value).toLowerCase().includes(normalized));
+      return matchesSearch ? [{ ...row, recipient, canDecommission }] : [];
+    });
+  }, [query, importOnly, missingReftabRows]);
 
   const selectableMissingRows = filteredMissingRows.filter((row) =>
-    missingReftabRecipient(row) || decommissionEligibility(row.ninjaDevice).eligible);
+    row.recipient || row.canDecommission);
+  const selectedVisibleMissingRows = selectableMissingRows.filter((row) => selectedMissing.has(row.id));
   const busy = houseImportBusy || approvingId !== null;
   useEffect(() => {
     if (loading) return;
@@ -683,15 +688,20 @@ export default function OwnerReconciliationPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">In NinjaOne, missing from Reftab</h2>
             <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm text-[var(--muted)]">{filteredMissingRows.length} shown</span>
-              <HouseDeviceImport selectedMode rows={missingReftabRows.filter((row) => selectedMissing.has(row.id))}
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={importOnly} disabled={blocked}
+                  onChange={(event) => setImportOnly(event.target.checked)} />
+                Queue import only
+              </label>
+              <span className="text-sm text-[var(--muted)]">{filteredMissingRows.length} of {missingReftabRows.length} shown</span>
+              <HouseDeviceImport selectedMode rows={selectedVisibleMissingRows}
                 disabled={blocked} onImported={missingAssetImported} onAttempt={refreshAudit} onBusyChange={setHouseImportBusy}
                 acquire={acquireAction} release={releaseAction} onResult={reportResult} />
-              <BatchDecommission rows={missingReftabRows.filter((row) => selectedMissing.has(row.id))}
+              <BatchDecommission rows={selectedVisibleMissingRows}
                 disabled={blocked} acquire={acquireAction} release={releaseAction}
                 onBusyChange={setHouseImportBusy} onReserved={reserveDecommissions}
                 onAttempt={refreshAudit} onResult={reportResult} />
-              <span className="text-sm">{selectedMissing.size} selected</span>
+              <span className="text-sm">{selectedVisibleMissingRows.length} selected</span>
               <button type="button" className="btn-secondary" disabled={blocked || !selectedMissing.size} onClick={() => setSelectedMissing(new Set())}>Clear selection</button>
             </div>
           </div>
@@ -730,7 +740,7 @@ export default function OwnerReconciliationPage() {
             <tbody>
               {filteredMissingRows.map((row) => (
                 <tr key={row.id} className="border-b border-[var(--border)] transition hover:bg-[var(--table-header-bg)]/50">
-                  <td className="table-cell"><input type="checkbox" aria-label={`Select missing asset ${row.assetTag}`} checked={selectedMissing.has(row.id)} disabled={blocked || (!missingReftabRecipient(row) && !decommissionEligibility(row.ninjaDevice).eligible)} onChange={() => toggleSelection(row.id, true)} /></td>
+                  <td className="table-cell"><input type="checkbox" aria-label={`Select missing asset ${row.assetTag}`} checked={selectedMissing.has(row.id)} disabled={blocked || (!row.recipient && !row.canDecommission)} onChange={() => toggleSelection(row.id, true)} /></td>
                   <td className="table-cell">
                     <div className="font-medium text-[var(--text)]">{row.assetTag}</div>
                     <div className="text-xs text-[var(--muted)]">{row.title ?? row.model ?? "-"}</div>
@@ -739,7 +749,7 @@ export default function OwnerReconciliationPage() {
                   <td className="table-cell">
                     <div className="font-medium text-[var(--text)]">{row.ninjaOwner ? ownerLabel(row.ninjaOwner, row.ninjaOwner.employeeId) : ownerStatusLabel(row.ownerStatus)}</div>
                     <div className="text-xs text-[var(--muted)]">{row.ninjaOwner?.email ?? row.ninjaOwnerRaw ?? "-"}</div>
-                    {missingReftabRecipient(row)?.email === HOUSE_REFTAB_EMAIL && (
+                    {row.recipient?.email === HOUSE_REFTAB_EMAIL && (
                       <div className="mt-1 text-xs font-medium text-sky-700">Loan to {HOUSE_REFTAB_EMAIL}</div>
                     )}
                   </td>
@@ -754,20 +764,20 @@ export default function OwnerReconciliationPage() {
                   </td>
                   <td className="table-cell text-[var(--text-secondary)]">
                     {formatContactTimestamp(row.ninjaDevice.lastContact, "-")}
-                    {decommissionEligibility(row.ninjaDevice).eligible && <div className="text-xs font-medium text-amber-800">Offline over 1 year</div>}
+                    {row.canDecommission && <div className="text-xs font-medium text-amber-800">Offline over 1 year</div>}
                   </td>
                   <td className="table-cell">
                     <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() => addMissing(row)}
-                      disabled={blocked || !missingReftabRecipient(row)}
+                      disabled={blocked || !row.recipient}
                       className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                      title={missingReftabRecipient(row) ? `Create and loan to ${missingReftabRecipient(row)!.email}` : ownerStatusLabel(row.ownerStatus)}
+                      title={row.recipient ? `Create and loan to ${row.recipient.email}` : ownerStatusLabel(row.ownerStatus)}
                     >
                       {approvingId === row.id ? "Saving..." : "Queue import"}
                     </button>
-                    {decommissionEligibility(row.ninjaDevice).eligible && <button type="button"
+                    {row.canDecommission && <button type="button"
                       disabled={blocked} onClick={() => setDecommissionCandidate(row)}
                       className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
                       Decommission
@@ -780,7 +790,7 @@ export default function OwnerReconciliationPage() {
           </table>
         </div>
         {filteredMissingRows.length === 0 && (
-          <p className="py-12 text-center text-[var(--muted)]">No NinjaOne-only equipment found.</p>
+          <p className="py-12 text-center text-[var(--muted)]">{importOnly ? "No devices match the Queue import only filter." : "No NinjaOne-only equipment found."}</p>
         )}
       </section>
 
