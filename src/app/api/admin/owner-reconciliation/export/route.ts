@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAccessProfile } from "@/lib/access-control";
 import { prisma } from "@/lib/db";
 import { getOwnerReconciliationResult } from "@/lib/owner-reconciliation";
+import { outstandingJobStatuses } from "@/lib/ownership-review";
+import { excludeReservedReconciliation } from "@/lib/reconciliation-scope";
 import { buildReconciliationWorkbook, mergeReconciliationCompletions, reconciliationHistoryDiagnostics } from "@/lib/reconciliation-report";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +15,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden: reconciliation access is required" }, { status: 403 });
   }
   try {
-    // Bypass the page cache and all search, pagination and decision suppression.
-    const [result, audits, decisions, reftab, ninja] = await Promise.all([
+    // Recompute across all pages, retaining completion history for retired devices.
+    const [result, audits, decisions, reftab, ninja, decommissionJobs] = await Promise.all([
       getOwnerReconciliationResult(),
       prisma.reconciliationAudit.findMany({
         select: { assetTag: true, ninjaDeviceId: true, action: true, status: true, completedAt: true, actorName: true, decisionId: true },
@@ -28,10 +30,16 @@ export async function GET(req: NextRequest) {
       }),
       prisma.equipmentAssignment.aggregate({ _max: { lastSyncedAt: true } }),
       prisma.ninjaOneDevice.aggregate({ _max: { lastSyncedAt: true } }),
+      prisma.reconciliationJob.findMany({
+        where: { action: "decommission-missing-asset", status: { in: [...outstandingJobStatuses, "SUCCEEDED"] } },
+        select: { ninjaDeviceId: true, assetTag: true },
+      }),
     ]);
+    const { reportItems } = excludeReservedReconciliation(result,
+      new Set(decommissionJobs.map((job) => job.ninjaDeviceId)), new Set(decommissionJobs.map((job) => job.assetTag)));
     const generatedAt = new Date();
     const buffer = await buildReconciliationWorkbook({
-      items: result.reportItems, audits: mergeReconciliationCompletions(audits, decisions), generatedAt,
+      items: reportItems, audits: mergeReconciliationCompletions(audits, decisions), generatedAt,
       reftabSyncedAt: reftab._max.lastSyncedAt, ninjaSyncedAt: ninja._max.lastSyncedAt,
       historyDiagnostics: reconciliationHistoryDiagnostics(audits, decisions, generatedAt),
     });

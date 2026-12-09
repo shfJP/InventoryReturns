@@ -27,13 +27,15 @@ let reconciliation: typeof import("./owner-reconciliation");
 let ownerService: typeof import("./reconcile-owner");
 
 before(async () => {
+  const referenceTime = Date.now();
+  const daysAgo = (days: number) => new Date(referenceTime - days * 86_400_000);
   const models = {
     ninjaOneDevice: { findMany: async () => [{
       id: "123", systemName: computerName, displayName: null, dnsName: null, netbiosName: null,
       nodeClass: "WINDOWS_WORKSTATION", likelyUser,
-      detailsJson: JSON.stringify({ lastLoggedOnUser: { userName: login, logonTime: "2026-11-05T21:18:00Z" } }),
-      loginObservations: [], loginHistoryStartedAt: new Date("2026-11-05T00:00:00Z"),
-      loginHistoryCheckedAt: new Date("2026-11-06T14:08:00Z"),
+      detailsJson: JSON.stringify({ lastLoggedOnUser: { userName: login, logonTime: daysAgo(10).toISOString() } }),
+      loginObservations: [], loginHistoryStartedAt: daysAgo(11),
+      loginHistoryCheckedAt: daysAgo(9),
     }] },
     user: {
       findMany: async () => users,
@@ -74,7 +76,7 @@ before(async () => {
       update: async ({ where, data }: RecordData) => Object.assign(audits.find((audit) => audit.id === where.id)!, data),
     },
     reconciliationDecision: { create: async ({ data }: RecordData) => { const decision = { ...data, id: String(decisions.length) }; decisions.push(decision); return decision; } },
-    appSetting: { upsert: async () => ({ count: 1 }) },
+    appSetting: { findUnique: async () => null, upsert: async () => ({ count: 1 }) },
     $queryRaw: async () => [],
   };
   globals.prisma = { ...models, $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(models) };

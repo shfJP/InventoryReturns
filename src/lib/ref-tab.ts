@@ -2,6 +2,7 @@ import { createHash, createHmac } from "crypto";
 import { prisma } from "./db";
 import { fetchWithTimeout, fetchTextWithTimeout } from "./fetch-timeout";
 import { ReftabWriteError } from "./reftab-write-error";
+import { isDecommissioned, REFTAB_DECOMMISSIONED_IDENTIFIERS } from "./decommission-policy";
 
 /**
  * Reftab integration — see https://www.reftab.com/api-docs
@@ -2585,6 +2586,7 @@ async function fetchAllReftabAssets(): Promise<RefTabAssignment[]> {
 }
 
 export type ReftabSyncResult = {
+  decommissionSyncWarning?: string;
   upserted: number;
   skippedCollected: number;
   skippedUnmatchedAssignee: number;
@@ -2598,7 +2600,7 @@ export type ReftabSyncResult = {
  * Sync all Reftab assets into local EquipmentAssignment table.
  * Cross-references CollectionEvent to skip items already collected.
  */
-export async function syncReftabToDb(): Promise<ReftabSyncResult> {
+export async function syncReftabToDb({ includeDecommissioned = true } = {}): Promise<ReftabSyncResult> {
   let assets = REF_TAB_SYNC_SOURCE === "loans" ? await fetchAllReftabLoans() : await fetchAllReftabAssets();
   if (assets.length === 0 && REF_TAB_SYNC_SOURCE !== "loans") {
     console.warn("[reftab] Asset sync produced zero mapped assignments; falling back to /loans for compatibility.");
@@ -2773,9 +2775,58 @@ export async function syncReftabToDb(): Promise<ReftabSyncResult> {
     }
   }
 
-  const result = { upserted, skippedCollected, skippedUnmatchedAssignee, unmatchedLogged, staleAssignmentsRemoved, staleUnresolvedResolved, total: assets.length };
+  const result: ReftabSyncResult = { upserted, skippedCollected, skippedUnmatchedAssignee, unmatchedLogged, staleAssignmentsRemoved, staleUnresolvedResolved, total: assets.length };
+  if (includeDecommissioned && REF_TAB_PUBLIC && REF_TAB_SECRET) {
+    try {
+      await syncReftabDecommissionedAssets();
+    } catch (error) {
+      result.decommissionSyncWarning = `Could not refresh decommissioned assets. Keeping previous snapshot. ${error instanceof Error ? error.message : String(error)}`;
+      console.warn(`[reftab] ${result.decommissionSyncWarning}`);
+    }
+  }
   console.info(`[reftab] Sync complete: total=${result.total}, upserted=${result.upserted}, skippedCollected=${result.skippedCollected}, skippedUnmatchedAssignee=${result.skippedUnmatchedAssignee}, unmatchedLogged=${result.unmatchedLogged}, staleAssignmentsRemoved=${result.staleAssignmentsRemoved}, staleUnresolvedResolved=${result.staleUnresolvedResolved}.`);
   return result;
+}
+
+// Loan feeds omit unassigned assets. GET /assets accepts a status ID and
+// includes checked-in assets when no loan filter is specified.
+export async function syncReftabDecommissionedAssets(): Promise<void> {
+  const statusId = await getDecommissionedReftabStatusId();
+  const identifiers = new Set<string>();
+  const seen = new Set<string>();
+  for (let offset = 0; offset < 500_000;) {
+    const data = await fetchReftabJson(`assets?status=${statusId}&limit=${ASSETS_LIMIT}&offset=${offset}`, `Reftab decommissioned assets offset ${offset}`);
+    const page = Array.isArray(data) ? data : ["assets", "items", "results", "data"]
+      .map((key) => (data as Record<string, unknown> | null)?.[key]).find(Array.isArray);
+    if (!Array.isArray(page)) throw new Error("Unexpected Reftab asset catalog response.");
+    if (!page.length) {
+      const value = JSON.stringify([...identifiers].sort());
+      await prisma.appSetting.upsert({ where: { key: REFTAB_DECOMMISSIONED_IDENTIFIERS },
+        create: { key: REFTAB_DECOMMISSIONED_IDENTIFIERS, value }, update: { value } });
+      return;
+    }
+    const assets = page.flat();
+    const before = seen.size;
+    for (const asset of assets) {
+      if (!asset || typeof asset !== "object" || Array.isArray(asset)) throw new Error("Invalid Reftab asset record.");
+      const tag = firstString(asset, ["aid", "assetTag", ASSET_TAG_FIELD, "id"]);
+      if (!tag) throw new Error("Missing asset identifier in Reftab catalog.");
+      seen.add(tag);
+      const name = firstString(asset, ["status.name", "statusName", "statname"]) ??
+        (typeof asset.status === "string" ? asset.status : undefined);
+      if ((name && !isDecommissioned(name)) || (asset.statid != null && String(asset.statid) !== String(statusId))) {
+        throw new Error("Reftab returned assets outside the requested Decommissioned status.");
+      }
+      for (const value of [tag, stringifyField(asset, ASSET_TAG_FIELD),
+        firstString(asset, [SERIAL_FIELD, "serialNumber", "serial_number", "serial"]),
+        firstString(asset, [`details.${REF_TAB_CREATE_ASSET_SERVICE_TAG_FIELD}`])]) {
+        if (value?.trim()) identifiers.add(value.trim().toLowerCase());
+      }
+    }
+    if (seen.size === before) throw new Error("Reftab asset catalog pagination did not advance.");
+    offset += assets.length;
+  }
+  throw new Error("Reftab asset catalog exceeded the sync limit.");
 }
 
 /** Legacy: custom HTTPS proxy that accepts Bearer + /assignments?employee_id= */

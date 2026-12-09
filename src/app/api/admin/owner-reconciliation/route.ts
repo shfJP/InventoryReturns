@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { missingReftabRecipient } from "@/lib/missing-reftab-policy";
 import { fetchReftabCategories } from "@/lib/ref-tab";
 import { getCachedOwnerReconciliationResult, getSavedReviewRow } from "@/lib/owner-reconciliation-cache";
-import { assertReviewAvailable, deferHours, hidesReviewedItem, lockReviewItem, markReviewChanged, reservedJobsSince, ReviewConflict, reviewRevision } from "@/lib/ownership-review";
+import { assertReviewAvailable, completedDecommissionJob, deferHours, hidesReviewedItem, lockReviewItem, markReviewChanged, reservedJobsSince, ReviewConflict, reviewRevision } from "@/lib/ownership-review";
 import { getAccessProfile } from "@/lib/access-control";
 import { enqueueReconciliation, outstandingJobStatuses } from "@/lib/reconciliation-jobs";
 import { scopeReconciliation, excludeReservedReconciliation, matchedQueueRows } from "@/lib/reconciliation-scope";
@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
       // still requires both keys to acknowledge a particular submission.
       const identity = [{ assetTag }, { ninjaDeviceId }];
       const job = await prisma.reconciliationJob.findFirst({
-        where: { OR: identity, status: { in: outstandingJobStatuses } },
+        where: { OR: identity, AND: { OR: [{ status: { in: outstandingJobStatuses } }, completedDecommissionJob] } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, assetTag: true, ninjaDeviceId: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },
       });

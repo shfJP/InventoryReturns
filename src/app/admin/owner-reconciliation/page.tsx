@@ -702,7 +702,7 @@ export default function OwnerReconciliationPage() {
           </div>
         </div>
         <p className="border-b border-[var(--border)] px-4 py-2 text-xs text-[var(--muted)]">
-          House imports are handled on the Automated Reconciliation page. Devices without an owner signal appear on the No Owner Signal page and are excluded from this queue and its counts. Select other missing devices here to add them to Reftab or decommission eligible devices.
+          House imports appear in Automated Reconciliation. Devices without an owner signal appear in No Owner Signal. Saving a decommission decision moves the device to Actions &amp; Audit and removes it from this count. Devices decommissioned directly in Reftab or NinjaOne drop off after inventory sync.
         </p>
         <p className="border-b border-[var(--border)] px-4 py-2 text-xs text-[var(--muted)]">
           Devices confirmed offline for over one year can be created as Decommissioned in Reftab, then reviewed before optional NinjaOne removal.

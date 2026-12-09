@@ -65,7 +65,7 @@ export async function verifyQueuedReconciliation(id: string) {
     if (!job.recipientEmail) throw new Error("This historical action has no saved recipient. Inspect its audit before resolving it.");
     result = await verifyReftabQueuedOwner(job.assetTag, job.recipientEmail);
     // Refresh local ownership before releasing the reservation.
-    await syncReftabToDb();
+    await syncReftabToDb({ includeDecommissioned: false });
     await invalidateOwnerReconciliationCache();
   }
   await prisma.$transaction(async (tx) => {

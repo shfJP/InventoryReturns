@@ -79,7 +79,7 @@ before(async () => {
       findMany: async () => [device],
       deleteMany: async () => { localDeletes++; return { count: 1 }; },
     },
-    appSetting: { upsert: async () => ({ count: 1 }) },
+    appSetting: { findUnique: async () => null, upsert: async () => ({ count: 1 }) },
   };
   globals.prisma = {
     ...models,

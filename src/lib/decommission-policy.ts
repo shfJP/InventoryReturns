@@ -1,6 +1,11 @@
 import { parseContactTimestamp } from "./date-time";
 
 export const DECOMMISSION_REASON = "This device has not been online in over 1 year";
+export const REFTAB_DECOMMISSIONED_IDENTIFIERS = "inventory:reftab:decommissioned-identifiers";
+
+export function isDecommissioned(status?: string | null) {
+  return status?.trim().toLowerCase() === "decommissioned";
+}
 
 export function decommissionEligibility(
   device: { offline: boolean | null | undefined; lastContact: string | null | undefined },

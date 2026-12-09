@@ -32,8 +32,10 @@ export function hidesReviewedItem(decision?: { decision: string; createdAt: Date
 
 export const outstandingJobStatuses = ["QUEUED", "RUNNING", "FAILED", "REVIEW_REQUIRED", "BLOCKED"];
 
+export const completedDecommissionJob = { action: "decommission-missing-asset", status: "SUCCEEDED" };
+
 export function reservedJobsSince(snapshot: Date) {
-  return { OR: [{ status: { in: outstandingJobStatuses } }, { status: "SUCCEEDED", completedAt: { gte: snapshot } }] };
+  return { OR: [{ status: { in: outstandingJobStatuses } }, completedDecommissionJob, { status: "SUCCEEDED", completedAt: { gte: snapshot } }] };
 }
 
 // Called inside the same locked transaction that records the decision.

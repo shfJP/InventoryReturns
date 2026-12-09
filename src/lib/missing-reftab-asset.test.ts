@@ -89,7 +89,7 @@ before(async () => {
         return entry;
       },
     },
-    appSetting: { upsert: async ({ where }: { where: { key: string } }) => { if (where.key.endsWith(":invalidated")) cacheInvalidations++; return { count: 1 }; } },
+    appSetting: { findUnique: async () => null, upsert: async ({ where }: { where: { key: string } }) => { if (where.key.endsWith(":invalidated")) cacheInvalidations++; return { count: 1 }; } },
     $queryRaw: async () => [{ acquired: true }],
   };
   globals.prisma = { ...models, $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(models) };

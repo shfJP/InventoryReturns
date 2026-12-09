@@ -3,6 +3,7 @@ import { prisma } from "./db";
 import { buildNinjaUserAliases, resolveNinjaDirectoryUser } from "./ninja-user";
 import { buildOwnerLoginEvidence, loginFromSnapshot, LOGIN_WINDOW_DAYS, type OwnerLoginEvidence } from "./ninja-login-evidence";
 import { houseReftabOwner, isHouseNinjaLogin } from "./missing-reftab-policy";
+import { isDecommissioned, REFTAB_DECOMMISSIONED_IDENTIFIERS } from "./decommission-policy";
 
 type EquipmentWithUser = EquipmentAssignment & {
   user: Pick<User, "employeeId" | "displayName" | "email" | "upn" | "isActive"> | null;
@@ -531,7 +532,7 @@ export async function getOwnerReconciliationResult(
   options: { retryFailedDecommissionDeviceId?: string } = {},
 ): Promise<OwnerReconciliationResult> {
   const now = new Date();
-  const [assignments, devices, users, decommissions, unresolvedAssets] = await Promise.all([
+  const [assignments, devices, users, decommissions, unresolvedAssets, retiredCatalog] = await Promise.all([
     prisma.equipmentAssignment.findMany({
       orderBy: [{ assetTag: "asc" }, { assignedToEmployeeId: "asc" }],
       include: {
@@ -565,19 +566,40 @@ export async function getOwnerReconciliationResult(
     // attempt belongs in Actions & Audit for retry and must not be offered
     // again as fresh ownership-review work.
     prisma.hardwareDecommission.findMany({
-      select: { ninjaDeviceId: true, status: true },
+      select: { ninjaDeviceId: true, assetTag: true, status: true },
     }),
     prisma.unresolvedCollection.findMany({
       where: { source: "reftab_unmatched_assignee", status: { not: "RESOLVED" } },
       select: { id: true, assetTag: true, serial: true, model: true, catName: true, employeeId: true, employeeEmail: true, employeeName: true, updatedAt: true },
     }),
+    prisma.appSetting.findUnique({ where: { key: REFTAB_DECOMMISSIONED_IDENTIFIERS }, select: { value: true } }),
   ]);
-  const decommissionedIds = new Set(decommissions
+  const reserved = decommissions
     // Only the saved failed decommission's execution path may recheck its
     // inventory candidate. Review, imports and automation keep it reserved.
-    .filter((record) => record.ninjaDeviceId !== options.retryFailedDecommissionDeviceId || record.status !== "FAILED")
-    .map((record) => record.ninjaDeviceId));
-  const eligibleDevices = devices.filter((device) => !isExcludedNinjaDevice(device) && !decommissionedIds.has(device.id));
+    .filter((record) => record.ninjaDeviceId !== options.retryFailedDecommissionDeviceId || record.status !== "FAILED");
+  const reservedIds = new Set(reserved.map((record) => record.ninjaDeviceId));
+  const retiredTags = new Set<string>(retiredCatalog ? JSON.parse(retiredCatalog.value) : []);
+  function retire(...keys: (string | null)[]) {
+    for (const key of keys) if (key?.trim()) retiredTags.add(key.trim().toLowerCase());
+  }
+  for (const record of reserved) retire(record.assetTag);
+  for (const assignment of assignments) {
+    if (isDecommissioned(assignment.statusName)) retire(assignment.assetTag, assignment.serial, assignment.aid);
+  }
+  const retired = (...keys: (string | null)[]) => keys.some((key) => key && retiredTags.has(key.trim().toLowerCase()));
+  for (const device of devices) {
+    if (isDecommissioned(device.approvalStatus)) {
+      reservedIds.add(device.id);
+      const identity = ninjaIdentityFromDevice(device);
+      retire(identity.assetTag === device.id ? null : identity.assetTag, identity.serial);
+    }
+  }
+  const eligibleDevices = devices.filter((device) => {
+    const identity = ninjaIdentityFromDevice(device);
+    return !isExcludedNinjaDevice(device) && !reservedIds.has(device.id) &&
+      !retired(identity.assetTag === device.id ? null : identity.assetTag, identity.serial);
+  });
   const aliases = buildNinjaUserAliases(users.map(summarizeUser));
   const houseOwner = houseReftabOwner(users);
   const resolveOwner = (raw: string, device: NinjaOneDevice) =>
@@ -585,7 +607,7 @@ export async function getOwnerReconciliationResult(
   // Shared Reftab loanees may not have a directory account. Keep IT Help's
   // locally synced loans visible in matching and report totals as well.
   const assignedTags = new Set(assignments.map((item) => item.assetTag));
-  const equipment: EquipmentWithUser[] = [
+  const allEquipment: EquipmentWithUser[] = [
     ...assignments,
     ...unresolvedAssets.filter((asset) =>
       !assignedTags.has(asset.assetTag) && asset.employeeEmail?.toLowerCase() === houseOwner.email.toLowerCase(),
@@ -599,6 +621,7 @@ export async function getOwnerReconciliationResult(
       createdAt: asset.updatedAt, updatedAt: asset.updatedAt,
     })),
   ];
+  const equipment = allEquipment.filter((item) => !retired(item.assetTag, item.aid, item.serial));
   const devicesById = new Map(devices.map((device) => [device.id, device]));
   const ninjaIndex = buildNinjaDeviceIndex(eligibleDevices);
   const equipmentIdentifiers = buildEquipmentIdentifierSet(equipment);

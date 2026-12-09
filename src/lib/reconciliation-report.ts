@@ -127,7 +127,7 @@ export async function buildReconciliationWorkbook(input: {
     ["Items missing from Reftab", totals.missingReftab, "Eligible Ninja devices with no Reftab match."],
     ["Items currently aligned", totals.aligned, "Matched devices whose active owner agrees between systems."],
     ["Current inventory scope", input.items.length, "One item per eligible Ninja device or unmatched Reftab asset tag."],
-    ["Scope", "", "Uses the reconciliation matching rules. Windows Server, Linux and reserved decommissions are excluded from eligible Ninja devices. Unmatched Reftab items may include non-computer equipment."],
+    ["Scope", "", "Current inventory excludes Windows Server and Linux devices, saved decommission actions, and devices marked Decommissioned in the latest synced NinjaOne or Reftab inventory. Unmatched Reftab items may include non-computer equipment."],
     ["Freshness", "", "Recalculated on export from the latest synced portal data; exporting does not run an external system sync."],
     ["History", "", "NO, UNSURE, DEFER, failed and pending attempts are not completed reconciliations. Historical completions can recur in today's outstanding list; these are separate measures, not an additive total."],
     ["Coverage", "", "Includes successful audit completions and earlier YES decisions marked 'Approved and written to Reftab', using their original dates. Earlier imports without a completion record and changes outside the portal cannot be counted."],
