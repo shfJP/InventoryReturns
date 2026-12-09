@@ -105,7 +105,7 @@ export function BatchDecommission({ rows, disabled, acquire, release, onBusyChan
     {targets && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div role="dialog" aria-modal="true" aria-labelledby="batch-decommission-title" className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
         <h2 id="batch-decommission-title" className="text-lg font-semibold">Decommission {targets.length} selected device(s)</h2>
-        <p className="text-sm">Create unassigned assets in Reftab with Decommissioned status. Each device must be confirmed offline for over one year; eligibility is checked again in NinjaOne before creation.</p>
+        <p className="text-sm">Queue assets for decommission in Reftab. The worker confirms each device has been offline for at least six months and keeps the loan open for any matched last known owner.</p>
         <p className="text-sm">Your signed-in identity and inactivity reason are recorded for each device. Review each saved item under Actions & Audit and visually confirm it in Reftab before optional NinjaOne removal.</p>
         <p className="text-sm">Only eligible selected devices are included. Choose a category for this batch.</p>
         <ul className="max-h-40 overflow-y-auto text-sm">{targets.map((row) => <li key={row.id}>{row.assetTag} · {row.title ?? row.ninjaDevice.systemName ?? row.ninjaDevice.id}</li>)}</ul>

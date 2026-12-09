@@ -99,13 +99,13 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
   if (shared && (!("ownerStatus" in row) || !canImportSharedPc(row))) {
     throw new ReviewConflict("This device no longer qualifies for Shared PC import. Refresh Ownership Review.");
   }
-  let recipient = input.action === "decommission-missing-asset" || shared ? null : missingReftabRecipient(row);
+  const recipient = input.action === "decommission-missing-asset" && "ownerStatus" in row
+    ? historicalBorrower(row) : shared ? null : missingReftabRecipient(row);
   if (automaticOffline) {
     if (input.action !== "decommission-missing-asset" || !("ownerStatus" in row) || !input.categoryId ||
         automaticDecommissionCategory(row) !== input.categoryId) {
       throw new DecommissionEligibilityChanged("The device no longer qualifies for automatic decommission.");
     }
-    recipient = historicalBorrower(row);
   }
   if (input.action !== "decommission-missing-asset" && !shared && !recipient) throw new Error("No active recipient is available for this device.");
   if (input.action === "decommission-missing-asset" && !input.categoryId) throw new Error("Select a category for this decommission.");
@@ -134,7 +134,7 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
       ...actor, jobId: saved.id, action: "queue-action", status: "SUCCEEDED",
       assetTag: input.assetTag, ninjaDeviceId: input.ninjaDeviceId,
       notes: automaticOffline
-        ? `Queued ${input.categoryId} for decommission in Reftab after over one year offline. ${recipient ? `Check out to ${recipient.email} before decommissioning.` : "Owner not in directory."}`
+        ? `Queued ${input.categoryId} for decommission in Reftab after at least 6 months offline. ${recipient ? `Check out to ${recipient.email} before decommissioning.` : "Owner not in directory."}`
         : `Decision saved for ${input.action}${recipient ? ` to ${recipient.email}` : ""}. Execution pending.`,
       completedAt: new Date(),
     } });

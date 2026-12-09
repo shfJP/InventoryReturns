@@ -2182,7 +2182,7 @@ export async function createDecommissionedReftabAsset(
     const owner = input.recipient;
     const { aid } = await createAndAssignReftabAsset({ ...input, newOwnerEmail: owner.email,
       newOwnerEmployeeId: owner.employeeId, newOwnerName: owner.displayName,
-      note: `Imported from NinjaOne for offline laptop reconciliation. Assigned to ${owner.email}.` });
+      note: `Imported from NinjaOne for offline device reconciliation. Assigned to ${owner.email}.` });
     try {
       await verifyReftabQueuedOwner(aid, owner.email, owner.employeeId);
       await sendReftabJson(`assets/${encodeURIComponent(aid)}`, "PUT", `Decommission Reftab asset ${aid}`, {

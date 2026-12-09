@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HardwareDecommission } from "@prisma/client";
-import { DECOMMISSION_REASON } from "@/lib/decommission-policy";
+import { DECOMMISSION_REASON, offlineOverOneYear } from "@/lib/decommission-policy";
 import { enqueueReconciliationAction, reservationMessage, savedReviewReservation } from "@/lib/reconciliation-request";
 import { formatContactTimestamp } from "@/lib/date-time";
 
@@ -254,7 +254,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
           {candidate && <>
             <p>{candidate.title ?? candidate.model ?? candidate.assetTag}</p>
             <p className="text-sm">Last online: {formatContactTimestamp(candidate.ninjaDevice.lastContact)}. {DECOMMISSION_REASON}.</p>
-            <p className="text-sm">Create an unassigned asset in Reftab with the <strong>Decommissioned</strong> status. Asset Notes will record the current date and time, your signed-in identity, and the inactivity reason above.</p>
+            <p className="text-sm">Queue this asset for import with the <strong>Decommissioned</strong> status. A matched last known owner keeps an open loan. Asset Notes will record the current date and time, your signed-in identity, and the inactivity reason above.</p>
             <label className="block text-sm font-medium">Reftab category
               <select value={category} onChange={(event) => setCategory(event.target.value)} disabled={categoryLoading || busy} className="mt-2 w-full rounded border border-[var(--border)] p-2">
                 <option value="">{categoryLoading ? "Loading categories..." : "Select a category"}</option>
@@ -277,7 +277,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
                 <input type="checkbox" checked={verified} disabled={busy} onChange={(event) => setVerified(event.target.checked)} className="mt-1" />
                 <span>I opened Reftab and visually confirmed this device, its Decommissioned status, and the Asset Notes shown above.</span>
               </label>
-              <p className="text-sm text-[var(--muted)]">Decommission in NinjaOne removes the device from active management. NinjaOne may retain its record in the decommissioned view.</p>
+              <p className="text-sm text-[var(--muted)]">NinjaOne removal requires over one year offline and removes the device from active management. NinjaOne may retain its record in the decommissioned view.</p>
               {!canRemove && <p className="text-sm text-amber-800">NinjaOne removal needs the management OAuth scope configured by an administrator. You can confirm and keep the device in NinjaOne now.</p>}
             </>}
             {review.status === "FAILED" ? <p className="text-sm">
@@ -304,7 +304,7 @@ export function HardwareDecommissionPanel({ candidate, onDismiss, onReserved, on
           {review && confirmable(review) && <>
             {review.status !== "KEPT" && <button type="button" className="btn-secondary" disabled={busy || !verified}
               onClick={() => void act({ action: "confirm", id: review.id, choice: "keep", confirmedInReftab: true })}>Keep in NinjaOne</button>}
-            <button type="button" className="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={busy || !verified || !canRemove}
+            <button type="button" className="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50" disabled={busy || !verified || !canRemove || !offlineOverOneYear(new Date(review.lastContact))}
               onClick={() => void act({ action: "confirm", id: review.id, choice: "remove", confirmedInReftab: true })}>{busy ? "Processing..." : "Decommission in NinjaOne"}</button>
           </>}
         </div>

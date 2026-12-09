@@ -72,6 +72,7 @@ export type OwnerReconciliationRow = {
 
 export type MissingReftabAssetRow = {
   lastKnownLogin?: string | null;
+  lastLoginConflictsWithOwner?: boolean;
   id: string;
   assetTag: string;
   serial: string | null;
@@ -510,12 +511,16 @@ function missingOwnerStatus(ownerRaw: string | null, ninjaOwner: UserSummary | n
   return ninjaOwner.isActive ? "active" : "inactive";
 }
 
-function toMissingRow(device: NinjaOneDevice, identity: NinjaIdentity, ninjaOwner: UserSummary | null, ninjaOwnerRaw: string | null): MissingReftabAssetRow {
+function toMissingRow(device: NinjaOneDevice, identity: NinjaIdentity, ninjaOwner: UserSummary | null, ninjaOwnerRaw: string | null,
+  aliases: ReturnType<typeof buildNinjaUserAliases>): MissingReftabAssetRow {
+  const lastKnownLogin = firstString(parseDetailsJson(device), [
+    "lastLoggedOnUser.userName", "lastLoggedOnUser.username", "lastLoggedOnUser.email",
+    "lastLoggedOnUser.userPrincipalName", "lastLoggedInUser", "lastLoggedInUsername",
+  ]) ?? null;
   return {
-    lastKnownLogin: firstString(parseDetailsJson(device), [
-      "lastLoggedOnUser.userName", "lastLoggedOnUser.username", "lastLoggedOnUser.email",
-      "lastLoggedOnUser.userPrincipalName", "lastLoggedInUser", "lastLoggedInUsername",
-    ]) ?? null,
+    lastKnownLogin,
+    lastLoginConflictsWithOwner: !!(ninjaOwner && lastKnownLogin &&
+      resolveNinjaDirectoryUser(lastKnownLogin, aliases, device)?.employeeId !== ninjaOwner.employeeId),
     id: device.id,
     assetTag: identity.assetTag,
     serial: identity.serial,
@@ -726,7 +731,7 @@ export async function getOwnerReconciliationResult(
     } else if (!ninjaOwner.isActive) {
       summary.inactiveNinjaOwnerCount += 1;
     }
-    missingReftabRows.push(toMissingRow(device, identity, ninjaOwner, ninjaOwnerRaw));
+    missingReftabRows.push(toMissingRow(device, identity, ninjaOwner, ninjaOwnerRaw, aliases));
     reportItems.set(`ninja:${device.id}`, {
       assetTag: identity.assetTag, serial: identity.serial, title: identity.title,
       ninjaDeviceId: device.id, status: "Missing from Reftab",

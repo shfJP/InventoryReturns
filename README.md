@@ -370,10 +370,9 @@ assignments use the same unmatched-assignee records as the normal Reftab sync.
 ## Decommission inactive hardware
 
 On **Admin → Owner Reconciliation**, devices missing from Reftab and confirmed
-offline for over one year offer **Decommission**. Choose a category to create an
-unassigned Reftab asset with the **Decommissioned** status and Asset Notes
-containing the date/time, signed-in reviewer, and
-“This device has not been online in over 1 year”.
+offline for at least six calendar months offer **Decommission**. Choose a category to queue the import.
+The worker loans the asset to its matched last known owner when available, then marks it **Decommissioned**.
+Asset Notes record the last contact, reviewer and inactivity reason.
 
 The confirmation dialog links to Reftab and requires visual confirmation before
 keeping the device in NinjaOne or decommissioning it there. Saved reviews and the
@@ -476,16 +475,17 @@ The policies are:
 - Existing Reftab devices whose hostname ends in `-LT` (case insensitive):
   check in the old loan and check out to the active directory owner identified
   by NinjaOne. House takes priority for a House laptop.
-- For a device missing from Reftab with **Owner not in directory** and **Offline over 1 year**,
+- For a device missing from Reftab with **Owner not in directory** and **Offline at least 6 months**,
   queue an unassigned Reftab import with the **Decommissioned** status. Hostnames containing
   `-LT` (including `-LTP` and `-LT5520`) select Laptop. Otherwise, hostnames containing `PC` or `-DT` select Desktop.
   Matching is case-insensitive. Other hostnames stay in manual review. The worker uses
   `REF_TAB_CREATE_ASSET_LAPTOP_CATEGORY_ID` or `REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID`
   when configured, or looks up the corresponding category by name. NinjaOne removal
-  requires the existing visual confirmation.
-- Missing laptops with a matched directory owner (including inactive accounts) and **Offline over 1 year** also go to
-  Automated Reconciliation. The worker rechecks the NinjaOne owner and last contact,
-  imports the laptop, verifies its Reftab checkout to the saved owner, then marks it
+  requires visual confirmation and over one year offline.
+- Missing classified desktops and laptops with a matched directory owner (including inactive accounts) and **Offline at least 6 months** also go to
+  Automated Reconciliation. If the recorded last login conflicts with the directory owner, the device stays in Ownership Review.
+  The worker rechecks the NinjaOne owner and last contact,
+  imports the computer, verifies its Reftab checkout to the saved owner, then marks it
   **Decommissioned** and records the overdue-loan explanation in Asset Notes. Completion
   requires Reftab to confirm that the loan to that owner is still open after the status change.
 

@@ -42,10 +42,10 @@ export function historicalBorrower(row: MissingReftabAssetRow) {
 }
 
 export function automaticDecommissionCategory(row: MissingReftabAssetRow) {
-  if (isHouseNinjaLogin(row.ninjaOwnerRaw) || !decommissionEligibility(row.ninjaDevice).eligible) return null;
+  if (isHouseNinjaLogin(row.ninjaOwnerRaw) || isHouseNinjaLogin(row.lastKnownLogin) ||
+      row.lastLoginConflictsWithOwner || !decommissionEligibility(row.ninjaDevice).eligible) return null;
   const category = decommissionCategory(row.ninjaDevice);
-  if (row.ownerStatus === "unresolved") return category;
-  return category === "Laptop" && historicalBorrower(row) ? category : null;
+  return row.ownerStatus === "unresolved" || historicalBorrower(row) ? category : null;
 }
 
 export function canImportSharedPc(row: MissingReftabAssetRow) {

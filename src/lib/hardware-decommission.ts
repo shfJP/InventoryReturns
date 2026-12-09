@@ -7,7 +7,7 @@ import { isHouseNinjaLogin } from "./missing-reftab-policy";
 import { decommissionNinjaOneDevice, getNinjaOneDecommissionDevice, NinjaOneWriteError } from "./ninjaone";
 import { runAuditedExternalChange } from "./reconciliation-audit";
 import { ReftabWriteError } from "./reftab-write-error";
-import { DECOMMISSION_REASON, decommissionAssetNotes, decommissionEligibility } from "./decommission-policy";
+import { DECOMMISSION_REASON, decommissionAssetNotes, decommissionEligibility, offlineOverOneYear } from "./decommission-policy";
 import { invalidateOwnerReconciliationCache } from "./owner-reconciliation-cache";
 
 export type DecommissionActor = { actorEmployeeId: string; actorName: string; actorEmail: string | null; jobId?: string };
@@ -29,26 +29,44 @@ export async function startHardwareDecommission(
     throw new DecommissionEligibilityChanged("The device no longer matches the saved automatic decommission policy. Review the saved action.");
   }
   if (!row || row.assetTag !== input.assetTag) throw new Error("This device is no longer missing from Reftab. Recalculate before continuing.");
-  const recipient = automatic ? historicalBorrower(row) : null;
-  if (automatic && recipient?.email.toLowerCase() !== input.expectedRecipientEmail?.toLowerCase()) {
+  // Manual decisions from before borrower checkout was supported approved an unassigned asset.
+  const recipient = automatic || input.expectedRecipientEmail ? historicalBorrower(row) : null;
+  if (recipient?.email.toLowerCase() !== input.expectedRecipientEmail?.toLowerCase()) {
     throw new DecommissionEligibilityChanged("The directory owner changed since this decommission was queued. Review the saved action.");
   }
-  const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id, automatic);
+  const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id, automatic || !!recipient);
   const eligibility = decommissionEligibility(live);
   let categoryId = input.categoryId;
-  if (automatic) {
+  if (automatic || recipient) {
     const category = decommissionCategory(live);
-    if (!eligibility.eligible || !category || category !== input.categoryId || isHouseNinjaLogin(live.lastLogin) ||
-        !live.likelyUser || live.likelyUser.trim().toLowerCase() !== row.ninjaOwnerRaw?.trim().toLowerCase()) {
+    // Compare only identities already resolved against the directory in the current snapshot.
+    const ownerAliases = recipient ? [row.ninjaOwnerRaw, recipient.email, recipient.upn,
+      row.lastLoginConflictsWithOwner ? null : row.lastKnownLogin] : [row.ninjaOwnerRaw];
+    const matchesOwner = (value: string | null) => !!value && ownerAliases.some(alias =>
+      alias?.trim().toLowerCase() === value.trim().toLowerCase());
+    if (!eligibility.eligible || (automatic && category !== input.categoryId) || isHouseNinjaLogin(live.lastLogin) ||
+        !matchesOwner(live.likelyUser) ||
+        (automatic && recipient && live.lastLogin && !matchesOwner(live.lastLogin))) {
       throw new DecommissionEligibilityChanged("Live NinjaOne data does not confirm the offline device, category and owner. Review the saved action.");
     }
-    categoryId = await resolveDecommissionCategoryId(category);
+    if (automatic && category) categoryId = await resolveDecommissionCategoryId(category);
   }
   if (!eligibility.eligible || !eligibility.lastContact) throw new Error(eligibility.reason);
   const at = new Date();
   const id = existing?.id ?? randomUUID();
   const auditNote = decommissionAssetNotes({ id, ...actor, ninjaDeviceId: row.ninjaDevice.id, lastContact: eligibility.lastContact, at });
-  const assetNotes = recipient ? `${auditNote}\nNinjaOne owner: ${recipient.displayName} (${recipient.email}).\nItem never checked back in but was offline over 1 year. Likely loaned an older laptop during COVID that was never returned or returned and scrapped for parts or recycled.` : auditNote;
+  const lastLogin = live.lastLogin ?? row.lastKnownLogin ?? row.ninjaOwnerRaw;
+  const notes = [auditNote];
+  if (lastLogin) notes.push(`Last known NinjaOne user: ${lastLogin}.`);
+  if (recipient) {
+    notes.push(`NinjaOne owner: ${recipient.displayName} (${recipient.email}).`);
+    if (decommissionCategory(live) === "Laptop" && offlineOverOneYear(eligibility.lastContact, at)) {
+      notes.push("Item never checked back in but was offline over 1 year. Likely loaned an older laptop during COVID that was never returned or returned and scrapped for parts or recycled.");
+    } else {
+      notes.push("Decommissioned with the loan to the last known owner left open.");
+    }
+  }
+  const assetNotes = notes.join("\n");
   const data = {
     actorEmployeeId: actor.actorEmployeeId, actorName: actor.actorName, actorEmail: actor.actorEmail,
     assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id, ninjaUid: live.uid,
@@ -102,17 +120,15 @@ async function verifySavedDecommission(record: {
   actorEmployeeId: string; assetTag: string; ninjaDeviceId: string; reftabAid: string | null; assetNotes: string;
 }) {
   let borrower;
-  if (record.actorEmployeeId === offlineDecommissionActorId) {
-    const audit = await prisma.reconciliationAudit.findFirstOrThrow({ where: {
-      action: "decommission-missing-asset", actorEmployeeId: record.actorEmployeeId,
-      assetTag: record.assetTag, ninjaDeviceId: record.ninjaDeviceId, notes: record.assetNotes,
-    }, select: { jobId: true, proposedOwnerEmployeeId: true } });
-    if (audit.proposedOwnerEmployeeId) {
-      if (!audit.jobId) throw new Error("The original borrower approval could not be verified.");
-      const job = await prisma.reconciliationJob.findUniqueOrThrow({ where: { id: audit.jobId }, select: { recipientEmail: true } });
-      if (!job.recipientEmail) throw new Error("The saved action is missing the approved borrower email.");
-      borrower = { email: job.recipientEmail, employeeId: audit.proposedOwnerEmployeeId };
-    }
+  const audit = await prisma.reconciliationAudit.findFirstOrThrow({ where: {
+    action: "decommission-missing-asset", actorEmployeeId: record.actorEmployeeId,
+    assetTag: record.assetTag, ninjaDeviceId: record.ninjaDeviceId, notes: record.assetNotes,
+  }, select: { jobId: true, proposedOwnerEmployeeId: true } });
+  if (audit.proposedOwnerEmployeeId) {
+    if (!audit.jobId) throw new Error("The original borrower approval could not be verified.");
+    const job = await prisma.reconciliationJob.findUniqueOrThrow({ where: { id: audit.jobId }, select: { recipientEmail: true } });
+    if (!job.recipientEmail) throw new Error("The saved action is missing the approved borrower email.");
+    borrower = { email: job.recipientEmail, employeeId: audit.proposedOwnerEmployeeId };
   }
   return verifyDecommissionedReftabAsset(record.reftabAid ?? record.assetTag, record.assetNotes, borrower);
 }
@@ -198,13 +214,14 @@ export async function confirmHardwareDecommission(
     try {
       await runAuditedExternalChange("NinjaOne", {
         ...actor, action: "decommission-ninja-device", assetTag: record.assetTag, ninjaDeviceId: record.ninjaDeviceId,
-        reason: DECOMMISSION_REASON, notes: "Reviewer visually confirmed the Reftab asset before requesting NinjaOne decommissioning.",
+        reason: "This device has not been online in over 1 year", notes: "Reviewer visually confirmed the Reftab asset before requesting NinjaOne decommissioning.",
         resultJson: JSON.stringify({ reftabAid: receipt.aid, visuallyConfirmedAt: confirmation.visuallyConfirmedAt }),
       }, async () => {
         const live = await getNinjaOneDecommissionDevice(record.ninjaDeviceId);
         if (!record.ninjaUid || live.uid !== record.ninjaUid) throw new Error("The NinjaOne device identity could not be confirmed. Removal stopped.");
         const eligibility = decommissionEligibility(live);
         if (!eligibility.eligible) throw new Error(eligibility.reason);
+        if (!eligibility.lastContact || !offlineOverOneYear(eligibility.lastContact)) throw new Error("NinjaOne removal requires over 1 year offline.");
         try {
           const result = await decommissionNinjaOneDevice(record.ninjaDeviceId);
           mayHaveApplied = true;

@@ -95,11 +95,11 @@ test("a House laptop uses the IT Help policy before the laptop owner policy", ()
   assert.equal(scopeReconciliation(result, false).rows.length, 0);
 });
 
-test("missing laptops with active owners leave manual review only after a confirmed year offline", () => {
+test("missing desktops and laptops with active owners leave manual review after six months offline", () => {
   const row = missing("C3RJSG3", "VPEIXOTO-LT", "7HILLS\\VBaluik");
   const laptop = { ...row, ownerStatus: "active" as const,
     ninjaOwner: { employeeId: "AHIX", displayName: "Victoria", email: "vbaluik@example.test", upn: null, isActive: true },
-    ninjaDevice: { ...row.ninjaDevice, offline: true, lastContact: "2020-08-19T18:11:00Z" } };
+    ninjaDevice: { ...row.ninjaDevice, offline: true, lastContact: new Date(Date.now() - 200 * 86400000).toISOString() } };
   const others = [
     { ...laptop.ninjaDevice, id: "recent", lastContact: new Date().toISOString() },
     { ...laptop.ninjaDevice, id: "online", offline: false },
@@ -110,8 +110,8 @@ test("missing laptops with active owners leave manual review only after a confir
     missingNinjaOwnerCount: 0, unresolvedNinjaOwnerCount: 0, inactiveNinjaOwnerCount: 0, alreadyMatchedOwnerCount: 0,
   } };
   const automation = scopeReconciliation(result, true);
-  assert.deepEqual(automation.missingReftabRows.map(item => item.id), ["C3RJSG3"]);
-  assert.equal(scopeReconciliation(result, false).summary.missingReftabCount, 3);
+  assert.deepEqual(automation.missingReftabRows.map(item => item.id), ["C3RJSG3", "desktop"]);
+  assert.equal(scopeReconciliation(result, false).summary.missingReftabCount, 2);
 });
 
 test("no owner signal has its own queue and does not count as missing Reftab in manual review", () => {

@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { getOwnerReconciliationResult, type OwnerReconciliationResult } from "./owner-reconciliation";
 import { ReviewConflict } from "./ownership-review";
 
-const KEY = "cache:ownerReconciliation:v8";
+const KEY = "cache:ownerReconciliation:v9";
 const INVALIDATED = `${KEY}:invalidated`;
 
 type CachedResult = {

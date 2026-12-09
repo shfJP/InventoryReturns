@@ -3,16 +3,16 @@ import { test } from "node:test";
 import { DECOMMISSION_REASON, decommissionAssetNotes, decommissionEligibility } from "./decommission-policy";
 
 const now = new Date("2026-11-11T17:20:30.000Z");
-test("decommission eligibility uses a strict calendar-year boundary and actual last contact", () => {
+test("decommission eligibility uses an inclusive six-calendar-month boundary and actual last contact", () => {
   for (const lastContact of [
-    "2025-11-11T17:20:29.999Z",
-    String(Date.parse("2025-11-11T17:20:29.999Z")),
-    String(Date.parse("2025-11-11T17:20:29.999Z") / 1000),
+    "2026-05-11T17:20:30.000Z",
+    String(Date.parse("2026-05-11T17:20:30.000Z")),
+    String(Date.parse("2026-05-11T17:20:30.000Z") / 1000),
   ]) {
     assert.equal(decommissionEligibility({ offline: true, lastContact }, now).eligible, true);
   }
   for (const lastContact of [
-    "2025-11-11T17:20:30.000Z", "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z",
+    "2026-05-11T17:20:30.001Z", "2026-06-01T00:00:00Z", "2027-01-01T00:00:00Z",
     null, undefined, "", "   ", "not a date", "0", "-1", "Infinity",
   ]) {
     assert.equal(decommissionEligibility({ offline: true, lastContact }, now).eligible, false, String(lastContact));
@@ -21,6 +21,12 @@ test("decommission eligibility uses a strict calendar-year boundary and actual l
     assert.equal(decommissionEligibility({ offline, lastContact: "2024-01-01T00:00:00Z" }, now).eligible, false);
   }
   assert.equal(decommissionEligibility({ offline: true, lastContact: null, ...{ lastUpdate: "2024-01-01" } }, now).eligible, false);
+});
+
+test("the six-month anniversary clamps August 31 to February's last day at the same UTC time", () => {
+  const device = { offline: true, lastContact: "2025-08-31T17:20:30.000Z" };
+  assert.equal(decommissionEligibility(device, new Date("2026-02-28T17:20:29.999Z")).eligible, false);
+  assert.equal(decommissionEligibility(device, new Date("2026-02-28T17:20:30.000Z")).eligible, true);
 });
 
 test("decommission notes contain the server time, authenticated actor and exact inactivity reason", () => {

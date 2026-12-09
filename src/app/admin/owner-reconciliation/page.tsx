@@ -710,7 +710,7 @@ export default function OwnerReconciliationPage() {
           House imports appear in Automated Reconciliation. Devices without an owner signal appear in No Owner Signal. Saving a decommission decision moves the device to Actions &amp; Audit and removes it from this count. Devices decommissioned directly in Reftab or NinjaOne drop off after inventory sync.
         </p>
         <p className="border-b border-[var(--border)] px-4 py-2 text-xs text-[var(--muted)]">
-          Devices confirmed offline for over one year can be created as Decommissioned in Reftab, then reviewed before optional NinjaOne removal.
+          Devices confirmed offline for at least six months can be created as Decommissioned in Reftab, then reviewed before optional NinjaOne removal.
         </p>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[980px]">
@@ -764,7 +764,7 @@ export default function OwnerReconciliationPage() {
                   </td>
                   <td className="table-cell text-[var(--text-secondary)]">
                     {formatContactTimestamp(row.ninjaDevice.lastContact, "-")}
-                    {row.canDecommission && <div className="text-xs font-medium text-amber-800">Offline over 1 year</div>}
+                    {row.canDecommission && <div className="text-xs font-medium text-amber-800">Offline at least 6 months</div>}
                   </td>
                   <td className="table-cell">
                     <div className="flex flex-wrap gap-2">

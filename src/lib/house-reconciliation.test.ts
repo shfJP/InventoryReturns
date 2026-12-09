@@ -157,6 +157,31 @@ test("an offline laptop with a matched former borrower leaves manual review and 
   assert.equal(jobs[0].recipientEmail, email);
 });
 
+test("AWONGBAY-DT leaves manual review and queues one Desktop decommission for the matched borrower", async () => {
+  const { scopeReconciliation } = await import("./reconciliation-scope");
+  assignments = [];
+  computerName = "BJJPMN2";
+  displayName = "AWONGBAY-DT";
+  lastContact = "2025-11-03T18:06:00Z";
+  likelyUser = "awongbay@sevenhills.org";
+  users = [{ ...alice, employeeId: "AHMF", email: likelyUser, displayName: "Wongbay, Amber" }, alice];
+
+  login = "7HILLS\\Alice";
+  assert.equal(scopeReconciliation(await reconciliation.getOwnerReconciliationResult(), false).summary.missingReftabCount, 1);
+  assert.equal((await automaticOwners.reconcileAutomaticOwners()).queued, 0);
+
+  login = "7HILLS\\AWongbay";
+  const snapshot = await reconciliation.getOwnerReconciliationResult();
+  assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 0);
+  assert.equal(scopeReconciliation(snapshot, true).summary.missingReftabCount, 1);
+  assert.equal((await automaticOwners.reconcileAutomaticOwners()).queued, 1);
+  assert.equal((await automaticOwners.reconcileAutomaticOwners()).skipped, 1);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].action, "decommission-missing-asset");
+  assert.equal(jobs[0].categoryId, "Desktop");
+  assert.equal(jobs[0].recipientEmail, likelyUser);
+});
+
 function mockReftab(t: TestContext, liveLoans: unknown = [{ lid: 789, email: isaac.email, aids: ["0000000468"], status: "out" }]) {
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "error", () => {});

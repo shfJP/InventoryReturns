@@ -9,6 +9,7 @@ let saved: Fields | null;
 let audits: Fields[];
 let live: Fields;
 let syncedOwner: string | null;
+let syncedName: string;
 const directoryOwner = { employeeId: "EMP1", displayName: "Test Owner", email: "owner@example.test", upn: null, isActive: true };
 let directoryUsers: typeof directoryOwner[];
 let confirmedLoan: boolean;
@@ -90,7 +91,7 @@ before(async () => {
     unresolvedCollection: { findMany: async () => [] },
     user: { findMany: async () => directoryUsers },
     ninjaOneDevice: {
-      findMany: async () => [{ ...device, likelyUser: syncedOwner }],
+      findMany: async () => [{ ...device, systemName: syncedName, likelyUser: syncedOwner }],
       deleteMany: async () => { localDeletes++; return { count: 1 }; },
     },
     appSetting: { findUnique: async () => null, upsert: async () => ({ count: 1 }) },
@@ -118,6 +119,7 @@ beforeEach((context) => {
   const t = context as TestContext;
   saved = null; audits = []; createdAsset = null;
   syncedOwner = null;
+  syncedName = device.systemName;
   directoryUsers = [];
   confirmedLoan = true;
   closesLoanOnDecommission = false;
@@ -151,7 +153,7 @@ beforeEach((context) => {
     }
     assert.equal(url.origin, "https://reftab.workflow.test");
     if (url.pathname === "/api/status") return Response.json(labels);
-    if (url.pathname === "/api/categories") return Response.json([{ cid: 10, name: "Decomissioned Laptop" }, { cid: 18, name: "Laptop" }]);
+    if (url.pathname === "/api/categories") return Response.json([{ cid: 10, name: "Decomissioned Laptop" }, { cid: 18, name: "Laptop" }, { cid: 19, name: "Desktop" }]);
     if (url.pathname === "/api/loanees") return Response.json([{ lnid: 25, email: directoryOwner.email }]);
     if (url.pathname === "/api/loans") {
       if (init?.method === "POST") {
@@ -227,6 +229,28 @@ for (const verifyLoan of [true, false]) {
   });
 }
 
+test("a desktop offline for seven months is checked out and decommissioned with its loan open", async () => {
+  syncedOwner = "7HILLS\\Owner";
+  syncedName = "OWNER-DT";
+  directoryUsers = [directoryOwner];
+  Object.assign(live, { systemName: syncedName, ownerEmail: directoryOwner.email,
+    lastLoggedOnUser: { userName: "7HILLS\\Other" }, lastContact: new Date(Date.now() - 210 * 86400000).toISOString() });
+  const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission", jobId: "queued" };
+  const decision = { ...input, categoryId: "Desktop", expectedRecipientEmail: directoryOwner.email };
+  await assert.rejects(service.startHardwareDecommission(decision, auto), /Live NinjaOne/);
+  assert.equal(reftabWrites, 0);
+  live.lastLoggedOnUser = { userName: syncedOwner };
+  await service.startHardwareDecommission(decision, auto);
+  assert.equal(record().categoryId, "19");
+  assert.equal(loanSubmitted, true);
+  assert.equal(confirmedLoan, true);
+  assert.deepEqual(createdAsset?.status, { name: "Decommissioned" });
+  assert.match(String(createdAsset?.notes), /Last known NinjaOne user: 7HILLS\\Owner/);
+  assert.doesNotMatch(String(createdAsset?.notes), /over 1 year|COVID/);
+  await assert.rejects(service.confirmHardwareDecommission({ id: id(), choice: "remove", confirmedInReftab: true }, actor), /over 1 year offline/);
+  assert.equal(ninjaWrites, 0);
+});
+
 test("a former borrower's laptop stays held if the status change closes its loan, including during recovery", async () => {
   syncedOwner = "7HILLS\\Owner";
   directoryUsers = [{ ...directoryOwner, isActive: false }];
@@ -266,7 +290,7 @@ test("owner-independent creation persists notes and waits for visual confirmatio
   assert.equal(record().actorEmployeeId, actor.actorEmployeeId);
   assert.equal(createdAsset?.notes, record().assetNotes);
   assert.match(String(record().assetNotes), /IT Reviewer \(IT123; it@example.test\)/);
-  assert.match(String(record().assetNotes), /This device has not been online in over 1 year/);
+  assert.match(String(record().assetNotes), /This device has been offline for at least 6 months/);
   assert.equal(audits[0].status, "SUCCEEDED");
   assert.equal(ninjaWrites, 0);
   assert.equal(localDeletes, 0);
@@ -282,7 +306,7 @@ test("concurrent creates reserve the same device only once", async () => {
 
 test("stale cache cannot allow a recently active device to be decommissioned", async () => {
   live.lastContact = Date.now() / 1000;
-  await assert.rejects(service.startHardwareDecommission(input, actor), /within the last year/);
+  await assert.rejects(service.startHardwareDecommission(input, actor), /within the last 6 months/);
   assert.equal(saved, null);
   assert.equal(reftabWrites, 0);
 });
