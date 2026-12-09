@@ -124,7 +124,7 @@ beforeEach(() => {
   categories = [{ cid: 789, name: "Laptops" }, { cid: 456, name: "OptiPlex Desktops" }];
 });
 
-function mockReftab(t: TestContext, expectedLoaneeId = 123) {
+function mockReftab(t: TestContext, expectedLoaneeId = 123, categoryTimeouts = 0) {
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "error", () => {});
   t.mock.method(globalThis, "fetch", async (value: string, init?: RequestInit) => {
@@ -151,6 +151,7 @@ function mockReftab(t: TestContext, expectedLoaneeId = 123) {
       ]);
     }
     if (init?.method === "GET" && url.pathname === "/api/categories") {
+      if (categoryTimeouts-- > 0) throw new Error("Reftab categories offset 0 timed out after 30s");
       return Response.json(categories);
     }
     assert.equal(init?.method, "POST");
@@ -187,6 +188,23 @@ test("House imports use Desktop even with a laptop hostname and a different sele
   await service.addMissingReftabAsset({ ...input, categoryId: "789" }, actor);
   assert.equal(writes[0].body.cid, 456);
   assert.match(String(audits[0].notes), /Category policy: Desktop/);
+});
+
+test("House import retries a timed out Desktop lookup before creating the asset once", async (t) => {
+  mockReftab(t, 123, 1);
+  await service.addMissingReftabAsset(input, actor);
+  assert.deepEqual(writes.map(item => item.path), ["/api/assets", "/api/loans"]);
+  assert.equal(writes[0].body.cid, 456);
+});
+
+test("two Desktop lookup timeouts preserve the saved job for retry", async (t) => {
+  mockReftab(t, 123, 2);
+  await automation.reconcileHouseDevices();
+  await processNext();
+  assert.equal(jobs[0].status, "FAILED");
+  assert.ok(jobs[0].nextAttemptAt);
+  assert.match(jobs[0].error, /REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID/);
+  assert.deepEqual(writes, []);
 });
 
 test("House imports fail before writing when a Desktop category cannot be identified", async (t) => {

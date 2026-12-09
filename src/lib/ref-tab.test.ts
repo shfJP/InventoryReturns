@@ -99,9 +99,39 @@ for (const scenario of ["lookup timeout", "conflicting email"] as const) {
       return Response.json([{ lnid: 123, employeeId: "ithelp", email: "someoneelse@example.test" }]);
     });
     await assert.rejects(reconcileReftabAssetOwner({
-      assetTag: "HOUSE-PC", newOwnerEmployeeId: "ithelp", newOwnerEmail: "ithelp@sevenhills.org",
+      assetTag: "HOUSE-PC", newOwnerEmployeeId: "", newOwnerEmail: "ithelp@sevenhills.org",
     }), scenario === "lookup timeout" ? /timed out/ : /Could not find a Reftab checkout id/);
     assert.equal(loaneeReads, 1);
+  });
+}
+
+for (const conflictingEmail of [false, true]) {
+  test(`employee lookup for a laptop subuser ${conflictingEmail ? "rejects a conflicting email" : "uses its explicit checkout ID"}`, async (t) => {
+    const { reconcileExistingAutomatedAsset } = await import("./ref-tab");
+    const queries: string[] = [];
+    const writes: unknown[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname === "/api/assets/LT123") return Response.json({ aid: "LT123", statusName: "Available" });
+      if (url.pathname === "/api/loanees") {
+        const q = url.searchParams.get("q")!;
+        queries.push(q);
+        return Response.json(q === "A1" ? [{ id: 12, subuser: {
+          employeeId: "A1", loan_uid: 321, email: conflictingEmail ? "someoneelse@example.test" : undefined,
+        } }] : []);
+      }
+      assert.equal(url.pathname, "/api/loans");
+      if (init?.method === "GET") return Response.json([]);
+      writes.push(JSON.parse(String(init?.body)));
+      return Response.json({ lid: 456 });
+    });
+    const run = reconcileExistingAutomatedAsset({
+      assetTag: "LT123", newOwnerEmail: "owner@example.test", newOwnerEmployeeId: "A1", note: "approved",
+    });
+    if (conflictingEmail) await assert.rejects(run, /Could not find a Reftab checkout id/);
+    else assert.equal((await run).outcome, "checked-out");
+    assert.deepEqual(queries, ["owner@example.test", "A1"]);
+    assert.deepEqual(writes, conflictingEmail ? [] : [{ aids: ["LT123"], notes: "approved", loan_uid: 321 }]);
   });
 }
 

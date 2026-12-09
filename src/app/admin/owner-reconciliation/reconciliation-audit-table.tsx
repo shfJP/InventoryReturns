@@ -4,9 +4,13 @@ import { useEffect, useState } from "react";
 import type { ReconciliationAudit } from "@prisma/client";
 import type { OwnerLoginEvidence } from "@/lib/ninja-login-evidence";
 import { formatContactTimestamp } from "@/lib/date-time";
+import { reconciliationJobLabels } from "@/lib/reconciliation-job-labels";
 import { OwnerEvidence } from "./owner-evidence";
 
-type AuditEntry = Omit<ReconciliationAudit, "createdAt" | "completedAt"> & { createdAt: string; completedAt: string | null };
+type AuditEntry = Omit<ReconciliationAudit, "createdAt" | "completedAt"> & {
+  createdAt: string; completedAt: string | null;
+  savedJob?: { status: string; nextAttemptAt: string | null };
+};
 const actions: Record<string, string> = {
   "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "record-decision": "Review decision",
   "decommission-missing-asset": "Create Decommissioned asset", "verify-decommission": "Verify Reftab decommission",
@@ -28,13 +32,13 @@ function savedEvidence(json: string | null): OwnerLoginEvidence | null {
   } catch { return null; }
 }
 
-function houseOutcome(row: AuditEntry) {
+function assignmentOutcome(row: AuditEntry) {
   if (row.status !== "SUCCEEDED" || !row.resultJson) return null;
   try {
     switch (JSON.parse(row.resultJson)?.outcome) {
-      case "already-assigned": return "Verified the existing loan to IT Help. No change was needed.";
-      case "checked-out": return "Checked out the existing asset to IT Help.";
-      case "transferred": return "Checked in the previous loan and checked out the asset to IT Help.";
+      case "already-assigned": return "Verified the existing loan to the approved owner. No change was needed.";
+      case "checked-out": return "Checked out the available asset to the approved owner.";
+      case "transferred": return "Checked in the previous loan and checked out the asset to the approved owner.";
       case "created-and-assigned": return "Created the Desktop asset and checked it out to IT Help.";
     }
   } catch { /* Older audits may have no structured result. */ }
@@ -116,8 +120,12 @@ export function ReconciliationAuditTable({ refreshKey, automated = false, jobId 
               <td className="table-cell">
                 <div>{actions[row.action] ?? row.action}{row.decision ? ` · ${row.decision}` : ""}</div>
                 <span className={`text-xs font-medium ${row.status === "SUCCEEDED" ? "text-emerald-700" : "text-amber-800"}`}>
-                  {statuses[row.status] ?? row.status}
+                  {row.savedJob && "Attempt: "}{statuses[row.status] ?? row.status}
                 </span>
+                {row.savedJob && <div className="mt-1 text-xs">
+                  Current action: {reconciliationJobLabels[row.savedJob.status] ?? row.savedJob.status}
+                  {row.savedJob.status === "FAILED" && row.savedJob.nextAttemptAt && <p>Next retry: {formatContactTimestamp(row.savedJob.nextAttemptAt)}</p>}
+                </div>}
               </td>
               <td className="table-cell">{row.previousOwnerName ?? row.previousOwnerEmployeeId ?? "—"}
                 {row.previousOwnerName && <div className="text-xs text-[var(--muted)]">{row.previousOwnerEmployeeId}</div>}
@@ -127,7 +135,7 @@ export function ReconciliationAuditTable({ refreshKey, automated = false, jobId 
               </td>
               <td className="table-cell max-w-md space-y-1 break-words text-xs">
                 {row.reason && <p>{row.reason}</p>}{row.notes && <p>{row.action === "add-missing-asset" && "Requested action: "}{row.notes}</p>}
-                {houseOutcome(row)}
+                {assignmentOutcome(row)}
                 {row.error && <p className="text-red-700">{row.error}</p>}
                 {["PENDING", "REVIEW_REQUIRED"].includes(row.status) && <p>Check {row.action.includes("ninja-decommission") || row.action === "decommission-ninja-device" ? "NinjaOne" : "Reftab"} before retrying.</p>}
                 {row.correctionRequestId && <p>Correction request: {row.correctionRequestId}</p>}

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatContactTimestamp } from "@/lib/date-time";
+import { reconciliationJobLabels as statuses } from "@/lib/reconciliation-job-labels";
 import { offlineDecommissionActorId } from "@/lib/automatic-owner-policy";
 import { ReconciliationAuditTable } from "../owner-reconciliation/reconciliation-audit-table";
 import { HardwareDecommissionPanel } from "../owner-reconciliation/hardware-decommission-panel";
@@ -10,10 +11,6 @@ type Job = {
   id: string; action: string; assetTag: string; ninjaDeviceId: string; recipientEmail: string | null;
   actorName: string; actorEmployeeId: string; status: string; attempts: number; error: string | null;
   createdAt: string; completedAt: string | null; nextAttemptAt: string | null;
-};
-const statuses: Record<string, string> = {
-  QUEUED: "Decision saved · queued", RUNNING: "In progress", FAILED: "Attempt failed · requeued",
-  REVIEW_REQUIRED: "Awaiting verification", BLOCKED: "Approval needs review", SUCCEEDED: "Completed", CANCELLED: "Returned to review",
 };
 const actions: Record<string, string> = {
   "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "decommission-missing-asset": "Create Decommissioned asset",

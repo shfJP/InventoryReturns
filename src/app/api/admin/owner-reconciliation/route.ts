@@ -106,7 +106,15 @@ export async function GET(req: NextRequest) {
           where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * 25, take: 25,
         }),
       ]);
-      return NextResponse.json({ rows, total, page, pageSize: 25 });
+      const jobIds = [...new Set(rows.flatMap(row => row.jobId ? [row.jobId] : []))];
+      const linkedJobs = jobIds.length ? await prisma.reconciliationJob.findMany({
+        where: { id: { in: jobIds } }, select: { id: true, status: true, nextAttemptAt: true },
+      }) : [];
+      const jobsById = new Map(linkedJobs.map(job => [job.id, job]));
+      return NextResponse.json({
+        rows: rows.map(row => ({ ...row, savedJob: row.jobId ? jobsById.get(row.jobId) : undefined })),
+        total, page, pageSize: 25,
+      });
     }
     if (req.nextUrl.searchParams.get("categories") === "1") {
       const categories = await fetchReftabCategories();

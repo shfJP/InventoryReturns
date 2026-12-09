@@ -135,7 +135,7 @@ test("maintenance queues unresolved offline desktop and laptop decommissions onc
   assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 1);
 });
 
-function mockReftab(t: TestContext) {
+function mockReftab(t: TestContext, liveLoans: unknown = [{ lid: 789, email: isaac.email, aids: ["0000000468"], status: "out" }]) {
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "error", () => {});
   t.mock.method(globalThis, "fetch", async (value: string, init?: RequestInit) => {
@@ -154,7 +154,7 @@ function mockReftab(t: TestContext) {
     }
     if (init?.method === "GET" && url.pathname === "/api/loans") {
       assert.equal(url.searchParams.get("aid"), "0000000468");
-      return Response.json([{ lid: 789, email: isaac.email, aids: ["0000000468"], status: "out" }]);
+      return Response.json(liveLoans);
     }
     const body = JSON.parse(String(init?.body));
     writes.push({ path: url.pathname, body });
@@ -301,6 +301,16 @@ test("LT suffix is case insensitive", async (t) => {
   laptop("SHRI-2SGT624-lt");
   assert.deepEqual(await runOwners(), { completed: 1, skipped: 0, failed: 0 });
 });
+
+for (const alreadyAssigned of [false, true]) {
+  test(`LT worker aligns stale local ownership with an ${alreadyAssigned ? "already correct" : "available"} live asset`, async (t) => {
+    mockReftab(t, alreadyAssigned ? [{ lid: 789, email: alice.email, aids: ["0000000468"], status: "out" }] : []);
+    laptop();
+    assert.equal((await runOwners()).completed, 1);
+    assert.deepEqual(writes.map(write => write.path), alreadyAssigned ? [] : ["/api/loans"]);
+    assert.equal(assignments[0].assignedToEmployeeId, alice.employeeId);
+  });
+}
 
 for (const name of ["SHRI-2SGT624-TC", "SHRI-2SGT624-LT550", "SHRI-2SGT624-LT-old"]) {
   test(`does not automatically change ordinary owner of ${name}`, async (t) => {
