@@ -87,7 +87,8 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
     ? await getOwnerReconciliationRow(input.assetTag, input.ninjaDeviceId)
     : await getMissingReftabAssetRow(input.ninjaDeviceId));
   if (!row || row.assetTag !== input.assetTag) throw new Error("The inventory changed. Refresh before submitting this action.");
-  const recipient = input.action === "decommission-missing-asset" ? null : missingReftabRecipient(row);
+  const automaticOffline = actor.actorEmployeeId === offlineDecommissionActorId;
+  const recipient = input.action === "decommission-missing-asset" && !automaticOffline ? null : missingReftabRecipient(row);
   if (input.action !== "decommission-missing-asset" && !recipient) throw new Error("No active recipient is available for this device.");
   if (input.action === "decommission-missing-asset" && !input.categoryId) throw new Error("Select a category for this decommission.");
   return prisma.$transaction(async (tx) => {
@@ -114,8 +115,8 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
     await tx.reconciliationAudit.create({ data: {
       ...actor, jobId: saved.id, action: "queue-action", status: "SUCCEEDED",
       assetTag: input.assetTag, ninjaDeviceId: input.ninjaDeviceId,
-      notes: actor.actorEmployeeId === offlineDecommissionActorId
-        ? `Queued ${input.categoryId} for decommission in Reftab. Owner not in directory and offline over one year.`
+      notes: automaticOffline
+        ? `Queued ${input.categoryId} for decommission in Reftab after over one year offline. ${recipient ? `Check out to ${recipient.email} before decommissioning.` : "Owner not in directory."}`
         : `Decision saved for ${input.action}${recipient ? ` to ${recipient.email}` : ""}. Execution pending.`,
       completedAt: new Date(),
     } });

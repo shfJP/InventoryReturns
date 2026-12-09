@@ -17,7 +17,7 @@ async function invalidateCache() {
 }
 
 export async function startHardwareDecommission(
-  input: { ninjaDeviceId: string; assetTag: string; categoryId: string },
+  input: { ninjaDeviceId: string; assetTag: string; categoryId: string; expectedRecipientEmail?: string },
   actor: DecommissionActor,
 ) {
   const existing = await prisma.hardwareDecommission.findUnique({ where: { ninjaDeviceId: input.ninjaDeviceId } });
@@ -29,6 +29,10 @@ export async function startHardwareDecommission(
     throw new DecommissionEligibilityChanged("The device no longer matches the saved automatic decommission policy. Review the saved action.");
   }
   if (!row || row.assetTag !== input.assetTag) throw new Error("This device is no longer missing from Reftab. Recalculate before continuing.");
+  const recipient = automatic && row.ownerStatus === "active" ? row.ninjaOwner : null;
+  if (automatic && recipient?.email.toLowerCase() !== input.expectedRecipientEmail?.toLowerCase()) {
+    throw new DecommissionEligibilityChanged("The directory owner changed since this decommission was queued. Review the saved action.");
+  }
   const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id, automatic);
   const eligibility = decommissionEligibility(live);
   let categoryId = input.categoryId;
@@ -36,14 +40,15 @@ export async function startHardwareDecommission(
     const category = decommissionCategory(live);
     if (!eligibility.eligible || !category || category !== input.categoryId || isHouseNinjaLogin(live.lastLogin) ||
         !live.likelyUser || live.likelyUser.trim().toLowerCase() !== row.ninjaOwnerRaw?.trim().toLowerCase()) {
-      throw new DecommissionEligibilityChanged("Live NinjaOne data does not confirm the offline device, category and unresolved owner. Review the saved action.");
+      throw new DecommissionEligibilityChanged("Live NinjaOne data does not confirm the offline device, category and owner. Review the saved action.");
     }
     categoryId = await resolveDecommissionCategoryId(category);
   }
   if (!eligibility.eligible || !eligibility.lastContact) throw new Error(eligibility.reason);
   const at = new Date();
   const id = existing?.id ?? randomUUID();
-  const assetNotes = decommissionAssetNotes({ id, ...actor, ninjaDeviceId: row.ninjaDevice.id, lastContact: eligibility.lastContact, at });
+  const auditNote = decommissionAssetNotes({ id, ...actor, ninjaDeviceId: row.ninjaDevice.id, lastContact: eligibility.lastContact, at });
+  const assetNotes = recipient ? `${auditNote}\nNinjaOne owner: ${recipient.displayName} (${recipient.email}).\nItem never checked back in but was offline over 1 year. Likely loaned an older laptop during COVID that was never returned or returned and scrapped for parts or recycled.` : auditNote;
   const data = {
     actorEmployeeId: actor.actorEmployeeId, actorName: actor.actorName, actorEmail: actor.actorEmail,
     assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id, ninjaUid: live.uid,
@@ -63,10 +68,11 @@ export async function startHardwareDecommission(
     await runAuditedExternalChange("Reftab", {
       ...actor, action: "decommission-missing-asset", assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id,
       reason: DECOMMISSION_REASON, notes: assetNotes,
+      proposedOwnerEmployeeId: recipient?.employeeId, proposedOwnerName: recipient?.displayName,
       evidenceJson: JSON.stringify({ ...live, checkedAt: at.toISOString() }),
     }, async () => {
       try {
-        const receipt = await createDecommissionedReftabAsset({ ...row, categoryId, note: assetNotes });
+        const receipt = await createDecommissionedReftabAsset({ ...row, categoryId, note: assetNotes, recipient: recipient ?? undefined });
         mayHaveApplied = true;
         return receipt;
       } catch (error) {

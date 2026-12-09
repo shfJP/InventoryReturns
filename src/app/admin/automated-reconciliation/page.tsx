@@ -45,8 +45,8 @@ export default function AutomatedReconciliationPage() {
       const house = policy === "House → IT Help";
       return {
         key: row.id, asset: row.assetTag, device: row.ninjaDevice.systemName ?? row.ninjaDevice.id,
-        policy, action: house ? "Import and assign" : "Import with Decommissioned status",
-        previous: "Missing from Reftab", next: house ? "ithelp@sevenhills.org" : "Unassigned",
+        policy, action: house ? "Import and assign" : row.ninjaOwner ? "Import, assign and decommission" : "Import with Decommissioned status",
+        previous: "Missing from Reftab", next: house ? "ithelp@sevenhills.org" : row.ninjaOwner?.email ?? "Unassigned",
       };
     }),
   ];
@@ -56,7 +56,7 @@ export default function AutomatedReconciliationPage() {
       <div>
         <h1 className="text-2xl font-bold">Automated Reconciliation</h1>
         <p className="text-[var(--muted)]">House computers go to ithelp@sevenhills.org. Existing computers ending in -LT follow their active NinjaOne owner.</p>
-        <p className="text-sm text-[var(--muted)]">Missing PCs and laptops with an owner outside the directory and over a year offline are imported as Decommissioned. Other missing devices are listed in <Link href="/admin/owner-reconciliation" className="underline">Ownership Review</Link> or No Owner Signal.</p>
+        <p className="text-sm text-[var(--muted)]">After over a year offline, missing laptops with an active directory owner are imported, checked out to that owner and marked Decommissioned. Missing PCs and laptops with an owner outside the directory are imported as Decommissioned after the same interval. Other missing devices are listed in <Link href="/admin/owner-reconciliation" className="underline">Ownership Review</Link> or No Owner Signal.</p>
       </div>
       <button className="btn-secondary" disabled={busy} onClick={() => void load(true)}>{busy ? "Refreshing..." : "Refresh status"}</button>
     </div>

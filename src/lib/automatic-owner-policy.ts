@@ -30,7 +30,9 @@ export function decommissionCategory(device: ComputerNames) {
 }
 
 export function automaticDecommissionCategory(row: MissingReftabAssetRow) {
-  if (row.ownerStatus !== "unresolved" || isHouseNinjaLogin(row.ninjaOwnerRaw) ||
-      !decommissionEligibility(row.ninjaDevice).eligible) return null;
-  return decommissionCategory(row.ninjaDevice);
+  if (isHouseNinjaLogin(row.ninjaOwnerRaw) || !decommissionEligibility(row.ninjaDevice).eligible) return null;
+  const category = decommissionCategory(row.ninjaDevice);
+  if (row.ownerStatus === "unresolved") return category;
+  return category === "Laptop" && row.ownerStatus === "active" && row.ninjaOwner?.isActive && row.ninjaOwner.email.trim()
+    ? category : null;
 }

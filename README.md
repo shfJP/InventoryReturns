@@ -474,6 +474,10 @@ The policies are:
   `REF_TAB_CREATE_ASSET_LAPTOP_CATEGORY_ID` or `REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID`
   when configured, or looks up the corresponding category by name. NinjaOne removal
   requires the existing visual confirmation.
+- Missing laptops with an active directory owner and **Offline over 1 year** also go to
+  Automated Reconciliation. The worker rechecks the NinjaOne owner and last contact,
+  imports the laptop, verifies its Reftab checkout to the saved owner, then marks it
+  **Decommissioned** and records the overdue-loan explanation in Asset Notes.
 
 `/admin/automated-reconciliation`, available under **Automated Reconciliation**
 in the Inventory sidebar, shows eligible pending changes, the last external

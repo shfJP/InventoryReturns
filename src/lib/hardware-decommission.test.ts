@@ -9,6 +9,10 @@ let saved: Fields | null;
 let audits: Fields[];
 let live: Fields;
 let syncedOwner: string | null;
+const directoryOwner = { employeeId: "EMP1", displayName: "Test Owner", email: "owner@example.test", upn: null, isActive: true };
+let directoryUsers: typeof directoryOwner[];
+let confirmedLoan: boolean;
+let loanSubmitted: boolean;
 let createdAsset: Fields | null;
 let reftabWrites: number;
 let labels: Fields[];
@@ -75,7 +79,7 @@ before(async () => {
     hardwareDecommission: workflowModel, reconciliationAudit: auditModel,
     equipmentAssignment: { findMany: async () => [] },
     unresolvedCollection: { findMany: async () => [] },
-    user: { findMany: async () => [] },
+    user: { findMany: async () => directoryUsers },
     ninjaOneDevice: {
       findMany: async () => [{ ...device, likelyUser: syncedOwner }],
       deleteMany: async () => { localDeletes++; return { count: 1 }; },
@@ -105,6 +109,9 @@ beforeEach((context) => {
   const t = context as TestContext;
   saved = null; audits = []; createdAsset = null;
   syncedOwner = null;
+  directoryUsers = [];
+  confirmedLoan = true;
+  loanSubmitted = false;
   labels = [{ statid: 9, name: "Decommissioned" }];
   reftabWrites = 0; ninjaWrites = 0; localDeletes = 0;
   live = { id: 123, uid: "stable-uid", offline: true, lastContact: 1712849880, approvalStatus: "APPROVED" };
@@ -135,6 +142,25 @@ beforeEach((context) => {
     assert.equal(url.origin, "https://reftab.workflow.test");
     if (url.pathname === "/api/status") return Response.json(labels);
     if (url.pathname === "/api/categories") return Response.json([{ cid: 10, name: "Decomissioned Laptop" }, { cid: 18, name: "Laptop" }]);
+    if (url.pathname === "/api/loanees") return Response.json([{ lnid: 25, email: directoryOwner.email }]);
+    if (url.pathname === "/api/loans") {
+      if (init?.method === "POST") {
+        assert.ok(createdAsset);
+        assert.equal(JSON.parse(String(init.body)).lnid, 25);
+        loanSubmitted = true;
+        return Response.json({ lid: 789 });
+      }
+      assert.equal(init?.method, "GET");
+      assert.ok(loanSubmitted);
+      return Response.json(confirmedLoan ? [{ lid: 789, lnid: 25, aids: [input.assetTag], status: "out" }] : []);
+    }
+    if (url.pathname === "/api/assets/FRXN7Y2" && init?.method === "PUT") {
+      assert.ok(loanSubmitted && confirmedLoan && createdAsset);
+      const update = JSON.parse(String(init.body));
+      assert.equal(update.statid, 9);
+      Object.assign(createdAsset, { status: { name: "Decommissioned" }, notes: update.notes });
+      return Response.json(createdAsset);
+    }
     if (url.pathname === "/api/assets/FRXN7Y2") return createdAsset ? Response.json(createdAsset) : new Response("", { status: 404 });
     assert.equal(url.pathname, "/api/assets");
     assert.equal(init?.method, "POST");
@@ -144,7 +170,7 @@ beforeEach((context) => {
     if (reftabOutcome === "rejected") return new Response("Validation failed", { status: 400 });
     const body = JSON.parse(String(init?.body));
     assert.equal(body.cid, Number(record().categoryId));
-    createdAsset = { aid: body.aid, status: { name: "Decommissioned" }, notes: reftabOutcome === "bad notes" ? "truncated" : body.notes };
+    createdAsset = { aid: body.aid, status: { name: body.statid === 9 ? "Decommissioned" : "Available" }, notes: reftabOutcome === "bad notes" ? "truncated" : body.notes };
     if (reftabOutcome === "timeout") throw new Error("connection lost after creation");
     return Response.json({ aid: body.aid });
   });
@@ -162,6 +188,33 @@ test("automatic offline laptop imports into Laptop and waits for visual confirma
   assert.equal(reftabWrites, 1);
   assert.equal(ninjaWrites, 0);
 });
+
+for (const verifyLoan of [true, false]) {
+  test(`automatic offline laptop with a directory owner requires verified checkout: ${verifyLoan}`, async () => {
+    syncedOwner = "7HILLS\\Owner";
+    directoryUsers = [directoryOwner];
+    live.systemName = device.systemName;
+    confirmedLoan = verifyLoan;
+    const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission" };
+    const queued = { ...input, categoryId: "Laptop", expectedRecipientEmail: directoryOwner.email };
+    await assert.rejects(service.startHardwareDecommission({ ...queued, expectedRecipientEmail: "old@example.test" }, auto), /directory owner changed/);
+    assert.equal(reftabWrites, 0);
+    const run = service.startHardwareDecommission(queued, auto);
+    if (verifyLoan) {
+      await run;
+      assert.equal(record().status, "AWAITING_CONFIRMATION");
+      assert.equal(audits[0].proposedOwnerEmployeeId, directoryOwner.employeeId);
+      assert.equal(createdAsset?.notes, record().assetNotes);
+      assert.ok(String(createdAsset?.notes).includes("Item never checked back in but was offline over 1 year. Likely loaned an older laptop during COVID that was never returned or returned and scrapped for parts or recycled."));
+    } else {
+      await assert.rejects(run, /not confirmed exactly one active loan/);
+      assert.equal(record().status, "REVIEW_REQUIRED");
+      assert.deepEqual(createdAsset?.status, { name: "Available" });
+    }
+    assert.equal(loanSubmitted, true);
+    assert.equal(ninjaWrites, 0);
+  });
+}
 
 test("automatic decommission stops before creation when the live device or synced owner changes", async () => {
   const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission" };

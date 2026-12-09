@@ -1865,9 +1865,9 @@ async function loanBelongsTo(loan: Record<string, unknown>, email: string, emplo
   return idMatches;
 }
 
-export async function verifyReftabQueuedOwner(assetTag: string, email: string) {
+export async function verifyReftabQueuedOwner(assetTag: string, email: string, employeeId = "") {
   const loan = await inspectAssetLoan(assetTag);
-  if (!loan || !await loanBelongsTo(loan.record, email)) {
+  if (!loan || !await loanBelongsTo(loan.record, email, employeeId)) {
     throw new Error("Reftab has not confirmed exactly one active loan to the approved recipient. The action remains held for review.");
   }
   return { assetTag, recipientEmail: email, verifiedAt: new Date().toISOString() };
@@ -2168,12 +2168,27 @@ export async function getDecommissionedReftabStatusId(): Promise<number> {
 }
 
 export async function createDecommissionedReftabAsset(
-  input: ReftabCreateInput & { note: string },
+  input: ReftabCreateInput & { note: string; recipient?: { email: string; employeeId: string; displayName: string } },
 ): Promise<ReftabDecommissionReceipt> {
   if (!input.categoryId) throw new Error("Select a Reftab category before decommissioning.");
   const statid = await getDecommissionedReftabStatusId().catch((cause) => {
     throw new Error(`Reftab status label lookup failed. ${cause instanceof Error ? cause.message : String(cause)} No asset was created. Retry the saved action after correcting the issue.`);
   });
+  if (input.recipient) {
+    const owner = input.recipient;
+    const { aid } = await createAndAssignReftabAsset({ ...input, newOwnerEmail: owner.email,
+      newOwnerEmployeeId: owner.employeeId, newOwnerName: owner.displayName,
+      note: `Imported from NinjaOne for offline laptop reconciliation. Assigned to ${owner.email}.` });
+    try {
+      await verifyReftabQueuedOwner(aid, owner.email, owner.employeeId);
+      await sendReftabJson(`assets/${encodeURIComponent(aid)}`, "PUT", `Decommission Reftab asset ${aid}`, {
+        statid, notes: input.note,
+      });
+      return await verifyDecommissionedReftabAsset(aid, input.note);
+    } catch (error) {
+      throw new ReftabWriteError(`Asset ${aid} was imported and checkout submitted. ${error instanceof Error ? error.message : String(error)}`, "partial");
+    }
+  }
   if (await getReftabAsset(input.assetTag)) {
     throw new Error("This asset already exists in Reftab. Inspect it before taking further action.");
   }
