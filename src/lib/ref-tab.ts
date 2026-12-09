@@ -659,11 +659,14 @@ function truncateForLog(value: string, max = 2_000): string {
   return value.length > max ? `${value.slice(0, max)}... [truncated ${value.length - max} char(s)]` : value;
 }
 
-async function sendReftabJson(endpoint: string, method: "POST" | "PUT" | "DELETE", label: string, body?: Record<string, unknown>): Promise<unknown> {
+export function requireReftabCredentials() {
   if (!REF_TAB_PUBLIC || !REF_TAB_SECRET) {
     throw new Error("Reftab is not configured. Set REF_TAB_API_PUBLIC_KEY and REF_TAB_API_SECRET_KEY.");
   }
+}
 
+async function sendReftabJson(endpoint: string, method: "POST" | "PUT" | "DELETE", label: string, body?: Record<string, unknown>): Promise<unknown> {
+  requireReftabCredentials();
   const cleanEndpoint = endpoint.startsWith("/") ? endpoint.slice(1) : endpoint;
   const fullUrl = `${REF_TAB_URL}/${cleanEndpoint}`;
   const bodyText = body ? JSON.stringify(body) : "";
@@ -2703,6 +2706,8 @@ export type ReftabSyncResult = {
  * Cross-references CollectionEvent to skip items already collected.
  */
 export async function syncReftabToDb({ includeDecommissioned = true } = {}): Promise<ReftabSyncResult> {
+  // A missing configuration must never be treated as an empty inventory snapshot.
+  requireReftabCredentials();
   let assets = REF_TAB_SYNC_SOURCE === "loans" ? await fetchAllReftabLoans() : await fetchAllReftabAssets();
   if (assets.length === 0 && REF_TAB_SYNC_SOURCE !== "loans") {
     console.warn("[reftab] Asset sync produced zero mapped assignments; falling back to /loans for compatibility.");

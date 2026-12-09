@@ -420,17 +420,26 @@ For external scheduling, set `SYNC_SCHEDULER=external` in the application's
 Coolify environment and redeploy. This stops the internal sync daemon (including
 its startup syncs) and moves automatic ownership changes out of manual sync HTTP
 requests. The background worker for user-requested reconciliation actions still
-runs. Existing in-app interval settings do not schedule external commands.
+runs. Disable any Coolify task for `npm run worker:reconciliation`. The worker
+polls continuously and a scheduled invocation will run until Coolify stops it.
+Check **Actions & Audit** for its heartbeat. Existing in-app interval settings
+do not schedule external commands.
 
 In Coolify, add a **Scheduled Task** to this application's running container:
 
 | Setting | Value |
 | --- | --- |
-| Command (Docker image in this repository) | `sh -lc 'cd /app && npm run cron:maintenance -- all'` |
+| Command (Docker image in this repository) | `npm --prefix /app run cron:maintenance -- all` |
 | Schedule | `*/30 * * * *` (every 30 minutes) |
 | Timeout | Allow enough time for complete inventory syncs and Reftab actions; start with 7200 seconds |
 
-For Nixpacks, use the application's actual working directory instead of `/app`.
+For Nixpacks, use the directory containing the deployed `package.json` as the
+prefix if it differs from `/app`. To check the task setup, run
+`npm --prefix /app run cron:maintenance -- check` once in the same container.
+It checks database and queue access and the presence of the required inventory
+credentials without running a sync or processing actions. A successful check
+still requires a real `all` run to verify API access. **Automated Reconciliation →
+Scheduled maintenance** shows the last run's stage and any recorded error.
 Run inside the app container so the command has its installed dependencies and
 environment variables. No public cron HTTP endpoint, login session, or OAuth
 redirect is needed. Review the first task's Coolify output after deployment.

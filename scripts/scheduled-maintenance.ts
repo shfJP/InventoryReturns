@@ -1,7 +1,7 @@
 import { prisma } from "../src/lib/db";
 import { configuredDirectorySource, syncDirectoryToDb } from "../src/lib/directory-sync";
-import { syncReftabToDb } from "../src/lib/ref-tab";
-import { syncNinjaOneToDb } from "../src/lib/ninjaone";
+import { requireReftabCredentials, syncReftabToDb } from "../src/lib/ref-tab";
+import { isNinjaOneConfigured, syncNinjaOneToDb } from "../src/lib/ninjaone";
 import { reconcileAutomaticOwners } from "../src/lib/automatic-owner-reconciliation";
 import { markSyncStarted, markSyncFinished, markSyncFailed, type SyncSource } from "../src/lib/sync-status";
 import { isSnowflakeConfigured, syncOrganizationReportToSnowflake } from "../src/lib/snowflake";
@@ -14,14 +14,22 @@ const mode = process.argv[2] ?? "all";
 const key = "scheduled-maintenance:last-run";
 
 async function main() {
+  if (mode === "check") {
+    await prisma.appSetting.findUnique({ where: { key }, select: { key: true } });
+    await prisma.reconciliationJob.findFirst({ select: { id: true } });
+    console.info("[maintenance] Connected to the application database and read the reconciliation queue.");
+    requireReftabCredentials();
+    if (!isNinjaOneConfigured()) throw new Error("Set NINJAONE_CLIENT_ID and NINJAONE_CLIENT_SECRET.");
+    console.info("[maintenance] Reftab and NinjaOne credentials are present. No external services were contacted.");
+    return;
+  }
   maintenancePlan(mode);
   // The dedicated connection retains the lock for the entire run. A second
   // Coolify invocation exits without changing the active run's status.
   await withMaintenanceLock(async () => {
-    await restoreHistoricalReconciliationJobs();
     const run = {
       mode, startedAt: new Date().toISOString(), finishedAt: null as string | null,
-      state: "running", stage: "starting", error: null as string | null,
+      state: "running", stage: "recover-saved-actions", error: null as string | null,
       reconciliation: null as { completed: number; skipped: number; failed: number } | null,
     };
     const save = () => prisma.appSetting.upsert({
@@ -44,6 +52,7 @@ async function main() {
     };
     await save();
     try {
+      await restoreHistoricalReconciliationJobs();
       await executeMaintenancePlan(mode, {
         directory: async () => {
           if (configuredDirectorySource() !== "none") await sync("entra", syncDirectoryToDb);
@@ -66,16 +75,16 @@ async function main() {
           } else if (mode === "snowflake") throw new Error("Snowflake is not configured.");
         },
       });
-      run.state = "success";
     } catch (error) {
       run.state = "error";
       run.error = error instanceof Error ? error.message : String(error);
+      console.error(`[maintenance] Failed during ${run.stage}: ${run.error}`);
       throw error;
     } finally {
       // Use refreshed inventory when sync succeeds, but keep saved decisions
       // moving even when a sync stage fails. Preserve the original sync error.
-      if (["all", "inventory", "owners", "sync"].includes(mode)) {
-        run.stage = "saved-actions";
+      if (run.stage !== "recover-saved-actions" && ["all", "inventory", "owners", "sync"].includes(mode)) {
+        if (run.state !== "error") run.stage = "saved-actions";
         await save();
         try {
           for (let processed = 0; processed < 100; processed++) {
@@ -90,6 +99,7 @@ async function main() {
           }
         }
       }
+      if (run.state !== "error") run.state = "success";
       run.finishedAt = new Date().toISOString();
       await save();
       console.info("[maintenance]", JSON.stringify(run));
