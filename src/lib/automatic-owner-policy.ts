@@ -49,6 +49,6 @@ export function automaticDecommissionCategory(row: MissingReftabAssetRow) {
 }
 
 export function canImportSharedPc(row: MissingReftabAssetRow) {
-  return row.ownerStatus === "unresolved" && !row.ninjaOwner && !isHouseNinjaLogin(row.ninjaOwnerRaw) &&
-    !automaticDecommissionCategory(row);
+  return (row.ownerStatus === "active" || row.ownerStatus === "unresolved") &&
+    !isHouseNinjaLogin(row.ninjaOwnerRaw) && !isHouseNinjaLogin(row.lastKnownLogin) && !automaticDecommissionCategory(row);
 }

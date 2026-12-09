@@ -26,6 +26,8 @@ type UserSummary = {
   isActive: boolean;
 };
 
+type ImportAction = "add-missing-asset" | "import-shared-pc";
+
 type OwnerReconciliationRow = {
   id: string;
   assetTag: string;
@@ -135,7 +137,8 @@ export default function OwnerReconciliationPage() {
   const revision = useRef<string | null>(null);
   const snapshotEpoch = useRef(0);
   const lastFullRead = useRef(0);
-  const [categoryModalRow, setCategoryModalRow] = useState<MissingReftabAssetRow | null>(null);
+  const [categoryImport, setCategoryImport] = useState<{ row: MissingReftabAssetRow; action: ImportAction } | null>(null);
+  const categoryModalRow = categoryImport?.row ?? null;
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [categoryLoading, setCategoryLoading] = useState(false);
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
@@ -204,7 +207,7 @@ export default function OwnerReconciliationPage() {
     const missingIds = new Set(data.missingReftabRows.map((row) => row.ninjaDevice.id));
     setSelected((previous) => new Set([...previous].filter((id) => mismatchIds.has(id))));
     setSelectedMissing((previous) => new Set([...previous].filter((id) => missingIds.has(id))));
-    setCategoryModalRow((row) => row && missingIds.has(row.ninjaDevice.id) ? row : null);
+    setCategoryImport((pending) => pending && missingIds.has(pending.row.ninjaDevice.id) ? pending : null);
     setDecommissionCandidate((row) => row && missingIds.has(row.ninjaDevice.id) ? row : null);
     setRows(data.rows);
     missingRowsRef.current = data.missingReftabRows;
@@ -283,7 +286,7 @@ export default function OwnerReconciliationPage() {
       const recipient = missingReftabRecipient(row);
       const canDecommission = decommissionEligibility(row.ninjaDevice).eligible;
       const shared = canImportSharedPc(row);
-      if (missingFilter === "assigned" && (!recipient || canDecommission)) return [];
+      if (missingFilter === "assigned" && !recipient) return [];
       if (missingFilter === "shared" && !shared) return [];
       const matchesSearch = !normalized || [
         row.assetTag,
@@ -401,10 +404,10 @@ export default function OwnerReconciliationPage() {
     await performOwnerActions([row], decision);
   }
 
-  async function submitMissing(row: MissingReftabAssetRow, categoryId?: string) {
+  async function submitMissing(row: MissingReftabAssetRow, action: ImportAction, categoryId?: string) {
     const recipient = missingReftabRecipient(row);
-    const shared = canImportSharedPc(row);
-    if ((!recipient && !shared) || houseImportBusy || !acquireAction()) return;
+    const shared = action === "import-shared-pc";
+    if ((shared ? !canImportSharedPc(row) : !recipient) || houseImportBusy || !acquireAction()) return;
 
     setApprovingId(row.id);
     setProgress(`Saving decision for ${row.assetTag}.`);
@@ -413,10 +416,10 @@ export default function OwnerReconciliationPage() {
     setMessage(null);
     try {
       const { res, data } = await postJsonWithTimeout({
-        action: shared ? "import-shared-pc" : "add-missing-asset",
+        action,
         assetTag: row.assetTag,
         ninjaDeviceId: row.ninjaDevice.id,
-        ownerEmail: recipient?.email,
+        ownerEmail: shared ? undefined : recipient?.email,
         categoryId,
       });
       if (!res.ok) throw new Error(responseErrorMessage(data, "Failed to add Reftab asset"));
@@ -424,13 +427,13 @@ export default function OwnerReconciliationPage() {
       const detail = shared ? "Queued as an unassigned Shared PC." : `Queued creation and assignment to ${recipient?.email}.`;
       setMessage(`${row.assetTag}: ${detail} Track progress in Actions & Audit.`);
       reportResult(row.assetTag, detail);
-      setCategoryModalRow(null);
+      setCategoryImport(null);
       setSelectedCategoryId("");
     } catch (e) {
       const message = e instanceof Error ? e.message : "Failed to add Reftab asset";
       if (!categoryId && message.includes("Could not determine a Reftab category id")) {
         setError(null);
-        setCategoryModalRow(row);
+        setCategoryImport({ row, action });
         setCategories([]);
         setSelectedCategoryId("");
         setCategoryLoading(true);
@@ -456,19 +459,19 @@ export default function OwnerReconciliationPage() {
     }
   }
 
-  async function addMissing(row: MissingReftabAssetRow) {
+  async function addMissing(row: MissingReftabAssetRow, action: ImportAction) {
     if (actionLock.current || blocked) return;
     const recipient = missingReftabRecipient(row);
-    if (!recipient && !canImportSharedPc(row)) return;
-    const confirmed = window.confirm(recipient ? `Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient.email}?`
-      : `Queue ${row.assetTag} as an unassigned Shared PC? Asset Notes will record “Shared or Non-User computer” and the last known NinjaOne user (${row.lastKnownLogin ?? row.ninjaOwnerRaw}).`);
+    const confirmed = window.confirm(action === "import-shared-pc"
+      ? `Queue ${row.assetTag} as an unassigned Shared PC? Asset Notes will record “Shared or Non-User computer” and the last known NinjaOne user (${row.lastKnownLogin ?? row.ninjaOwnerRaw}).`
+      : `Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient?.email}?`);
     if (!confirmed) return;
-    await submitMissing(row);
+    await submitMissing(row, action);
   }
 
   async function submitCategoryModal() {
-    if (!categoryModalRow || !selectedCategoryId) return;
-    await submitMissing(categoryModalRow, selectedCategoryId);
+    if (!categoryImport || !selectedCategoryId) return;
+    await submitMissing(categoryImport.row, categoryImport.action, selectedCategoryId);
   }
 
   if (loading) return <div className="text-[var(--muted)]">Loading...</div>;
@@ -686,8 +689,8 @@ export default function OwnerReconciliationPage() {
                 Show
                 <select value={missingFilter} disabled={blocked} onChange={(event) => setMissingFilter(event.target.value)}>
                   <option value="all">All missing devices</option>
-                  <option value="assigned">Queue import only</option>
-                  <option value="shared">Shared PC</option>
+                  <option value="assigned">Queue import available</option>
+                  <option value="shared">Shared PC available</option>
                 </select>
               </label>
               <span className="text-sm text-[var(--muted)]">{filteredMissingRows.length} of {missingReftabRows.length} shown</span>
@@ -770,13 +773,16 @@ export default function OwnerReconciliationPage() {
                     <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => addMissing(row)}
-                      disabled={blocked || (!row.recipient && !row.shared)}
+                      onClick={() => addMissing(row, "add-missing-asset")}
+                      disabled={blocked || !row.recipient}
                       className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                      title={row.shared ? "Create an unassigned Shared PC in Reftab" : row.recipient ? `Create and loan to ${row.recipient.email}` : ownerStatusLabel(row.ownerStatus)}
+                      title={row.recipient ? `Create and loan to ${row.recipient.email}` : ownerStatusLabel(row.ownerStatus)}
                     >
-                      {approvingId === row.id ? "Saving..." : row.shared ? "Shared PC" : "Queue import"}
+                      Queue import
                     </button>
+                    {row.shared && <button type="button" className="btn-secondary" disabled={blocked}
+                      title="Create an unassigned Shared PC in Reftab"
+                      onClick={() => addMissing(row, "import-shared-pc")}>Shared PC</button>}
                     {row.canDecommission && <button type="button"
                       disabled={blocked} onClick={() => setDecommissionCandidate(row)}
                       className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
@@ -839,7 +845,7 @@ export default function OwnerReconciliationPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setCategoryModalRow(null);
+                  setCategoryImport(null);
                   setSelectedCategoryId("");
                   setCategoryError(null);
                 }}
@@ -854,7 +860,7 @@ export default function OwnerReconciliationPage() {
                 disabled={categoryLoading || !selectedCategoryId || approvingId === categoryModalRow.id}
                 className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
-                {approvingId === categoryModalRow.id ? "Saving..." : "Queue import"}
+                {approvingId === categoryModalRow.id ? "Saving..." : categoryImport?.action === "import-shared-pc" ? "Queue Shared PC" : "Queue import"}
               </button>
             </div>
           </div>

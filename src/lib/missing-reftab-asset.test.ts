@@ -388,6 +388,29 @@ test("Shared PC holds an existing asset for review without changing it", async (
   assert.deepEqual(writes, []);
 });
 
+for (const action of ["import-shared-pc", "add-missing-asset"] as const) {
+  test(`a training room PC with a matched directory owner honors ${action}`, async (t) => {
+    mockReftab(t, 456);
+    computerName = "TRAINING-ROOM-A";
+    login = lastLogin = "7HILLS\\employee";
+    directoryOwner = { ...owner, employeeId: "EMP456", displayName: "Employee", email: "employee@sevenhills.org" };
+    const shared = action === "import-shared-pc";
+    if (shared) existingStatus = "Unassigned";
+    const { enqueueReconciliation } = await import("./reconciliation-jobs");
+    const job = await enqueueReconciliation({ ...input, action }, actor);
+    assert.equal(job.recipientEmail, shared ? null : directoryOwner.email);
+    await assert.rejects(enqueueReconciliation({
+      ...input, action: shared ? "add-missing-asset" : "import-shared-pc",
+    }, actor), /already has a saved action/);
+    assert.equal(writes.length, 0);
+    await processNext();
+    assert.equal(jobs[0].status, "SUCCEEDED", jobs[0].error);
+    assert.deepEqual(writes.map(write => write.path), shared ? ["/api/assets"] : ["/api/assets", "/api/loans"]);
+    if (shared) assert.match(String(writes[0].body.notes), /Last known NinjaOne user: 7HILLS\\employee/);
+    assert.equal((await reconciliation.getOwnerReconciliationResult()).summary.missingReftabCount, 0);
+  });
+}
+
 test("Shared PC rechecks the owner policy before import", async (t) => {
   mockReftab(t);
   await queueSharedPc();
