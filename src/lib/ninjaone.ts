@@ -77,6 +77,7 @@ export async function getNinjaOneDecommissionDevice(id: string, checkOwner = fal
   }
   return {
     id, uid: valueToString(record.uid) ?? null,
+    displayName: valueToString(record.displayName) ?? null,
     systemName: valueToString(record.systemName) ?? null,
     netbiosName: valueToString(record.netbiosName) ?? null,
     dnsName: valueToString(record.dnsName) ?? null,

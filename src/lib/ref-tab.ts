@@ -2141,7 +2141,7 @@ async function getReftabAsset(aid: string): Promise<Record<string, unknown> | nu
   return asset;
 }
 
-export async function verifyDecommissionedReftabAsset(aid: string, expectedNotes: string): Promise<ReftabDecommissionReceipt> {
+export async function verifyDecommissionedReftabAsset(aid: string, expectedNotes: string, borrower?: { email: string; employeeId: string }): Promise<ReftabDecommissionReceipt> {
   const asset = await getReftabAsset(aid);
   if (!asset) throw new Error(`Reftab returned 404 for asset ${aid}. Creation remains unverified.`);
   if (firstString(asset, ["aid", "id"]) !== aid) throw new Error(`The asset returned by Reftab did not match the requested tag ${aid}.`);
@@ -2149,6 +2149,7 @@ export async function verifyDecommissionedReftabAsset(aid: string, expectedNotes
   if (statusName?.trim().toLowerCase() !== "decommissioned" || asset.notes !== expectedNotes) {
     throw new Error("Reftab must show the Decommissioned status and the complete app-generated Asset Notes before confirmation.");
   }
+  if (borrower) await verifyReftabQueuedOwner(aid, borrower.email, borrower.employeeId);
   return { aid, statusName: "Decommissioned", notes: expectedNotes, url: `https://www.reftab.com/assets/${encodeURIComponent(aid)}` };
 }
 
@@ -2184,7 +2185,7 @@ export async function createDecommissionedReftabAsset(
       await sendReftabJson(`assets/${encodeURIComponent(aid)}`, "PUT", `Decommission Reftab asset ${aid}`, {
         statid, notes: input.note,
       });
-      return await verifyDecommissionedReftabAsset(aid, input.note);
+      return await verifyDecommissionedReftabAsset(aid, input.note, owner);
     } catch (error) {
       throw new ReftabWriteError(`Asset ${aid} was imported and checkout submitted. ${error instanceof Error ? error.message : String(error)}`, "partial");
     }

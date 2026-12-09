@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { prisma } from "./db";
 import { getMissingReftabAssetRow } from "./owner-reconciliation";
 import { createDecommissionedReftabAsset, resolveDecommissionCategoryId, verifyDecommissionedReftabAsset } from "./ref-tab";
-import { automaticDecommissionCategory, decommissionCategory, DecommissionEligibilityChanged, offlineDecommissionActorId } from "./automatic-owner-policy";
+import { automaticDecommissionCategory, decommissionCategory, DecommissionEligibilityChanged, historicalBorrower, offlineDecommissionActorId } from "./automatic-owner-policy";
 import { isHouseNinjaLogin } from "./missing-reftab-policy";
 import { decommissionNinjaOneDevice, getNinjaOneDecommissionDevice, NinjaOneWriteError } from "./ninjaone";
 import { runAuditedExternalChange } from "./reconciliation-audit";
@@ -29,7 +29,7 @@ export async function startHardwareDecommission(
     throw new DecommissionEligibilityChanged("The device no longer matches the saved automatic decommission policy. Review the saved action.");
   }
   if (!row || row.assetTag !== input.assetTag) throw new Error("This device is no longer missing from Reftab. Recalculate before continuing.");
-  const recipient = automatic && row.ownerStatus === "active" ? row.ninjaOwner : null;
+  const recipient = automatic ? historicalBorrower(row) : null;
   if (automatic && recipient?.email.toLowerCase() !== input.expectedRecipientEmail?.toLowerCase()) {
     throw new DecommissionEligibilityChanged("The directory owner changed since this decommission was queued. Review the saved action.");
   }
@@ -96,12 +96,33 @@ export async function startHardwareDecommission(
   return prisma.hardwareDecommission.findUniqueOrThrow({ where: { id } });
 }
 
+// Reuse the original approval, including for jobs created before loan readback
+// was enforced. Current directory or NinjaOne data can describe a later owner.
+async function verifySavedDecommission(record: {
+  actorEmployeeId: string; assetTag: string; ninjaDeviceId: string; reftabAid: string | null; assetNotes: string;
+}) {
+  let borrower;
+  if (record.actorEmployeeId === offlineDecommissionActorId) {
+    const audit = await prisma.reconciliationAudit.findFirstOrThrow({ where: {
+      action: "decommission-missing-asset", actorEmployeeId: record.actorEmployeeId,
+      assetTag: record.assetTag, ninjaDeviceId: record.ninjaDeviceId, notes: record.assetNotes,
+    }, select: { jobId: true, proposedOwnerEmployeeId: true } });
+    if (audit.proposedOwnerEmployeeId) {
+      if (!audit.jobId) throw new Error("The original borrower approval could not be verified.");
+      const job = await prisma.reconciliationJob.findUniqueOrThrow({ where: { id: audit.jobId }, select: { recipientEmail: true } });
+      if (!job.recipientEmail) throw new Error("The saved action is missing the approved borrower email.");
+      borrower = { email: job.recipientEmail, employeeId: audit.proposedOwnerEmployeeId };
+    }
+  }
+  return verifyDecommissionedReftabAsset(record.reftabAid ?? record.assetTag, record.assetNotes, borrower);
+}
+
 export async function verifyHardwareDecommission(id: string, actor: DecommissionActor) {
   const record = await prisma.hardwareDecommission.findUniqueOrThrow({ where: { id } });
   if (record.status === "FAILED") {
     throw new Error(`${record.error ?? "Reftab creation failed."} Review the saved action for ${record.assetTag} in Actions & Audit before retrying.`);
   }
-  const receipt = await verifyDecommissionedReftabAsset(record.reftabAid ?? record.assetTag, record.assetNotes);
+  const receipt = await verifySavedDecommission(record);
   if (["CREATING", "REVIEW_REQUIRED"].includes(record.status)) {
     await prisma.$transaction(async (tx) => {
       const changed = await tx.hardwareDecommission.updateMany({
@@ -151,7 +172,7 @@ export async function confirmHardwareDecommission(
     throw new Error("This decommission action is not ready for confirmation. Check its saved status first.");
   }
   // Re-read Reftab on every confirmation, rather than trusting a client-supplied receipt.
-  const receipt = await verifyDecommissionedReftabAsset(record.reftabAid ?? record.assetTag, record.assetNotes);
+  const receipt = await verifySavedDecommission(record);
   const confirmation = {
     visuallyConfirmedAt: new Date(), confirmedByEmployeeId: actor.actorEmployeeId, confirmedByName: actor.actorName,
   };

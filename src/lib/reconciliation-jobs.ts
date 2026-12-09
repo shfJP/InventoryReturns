@@ -3,7 +3,7 @@ import { reconcileOwner } from "./reconcile-owner";
 import { addMissingReftabAsset } from "./missing-reftab-asset";
 import { getOwnerReconciliationRow, getMissingReftabAssetRow, type OwnerReconciliationRow, type MissingReftabAssetRow } from "./owner-reconciliation";
 import { missingReftabRecipient } from "./missing-reftab-policy";
-import { DecommissionEligibilityChanged, offlineDecommissionActorId } from "./automatic-owner-policy";
+import { automaticDecommissionCategory, DecommissionEligibilityChanged, historicalBorrower, offlineDecommissionActorId } from "./automatic-owner-policy";
 import { startHardwareDecommission } from "./hardware-decommission";
 import { approvedRecipientMatches, failedJobStatus, retryAt } from "./reconciliation-queue-policy";
 import { syncReftabToDb, verifyReftabQueuedOwner } from "./ref-tab";
@@ -88,7 +88,14 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
     : await getMissingReftabAssetRow(input.ninjaDeviceId));
   if (!row || row.assetTag !== input.assetTag) throw new Error("The inventory changed. Refresh before submitting this action.");
   const automaticOffline = actor.actorEmployeeId === offlineDecommissionActorId;
-  const recipient = input.action === "decommission-missing-asset" && !automaticOffline ? null : missingReftabRecipient(row);
+  let recipient = input.action === "decommission-missing-asset" ? null : missingReftabRecipient(row);
+  if (automaticOffline) {
+    if (input.action !== "decommission-missing-asset" || !("ownerStatus" in row) || !input.categoryId ||
+        automaticDecommissionCategory(row) !== input.categoryId) {
+      throw new DecommissionEligibilityChanged("The device no longer qualifies for automatic decommission.");
+    }
+    recipient = historicalBorrower(row);
+  }
   if (input.action !== "decommission-missing-asset" && !recipient) throw new Error("No active recipient is available for this device.");
   if (input.action === "decommission-missing-asset" && !input.categoryId) throw new Error("Select a category for this decommission.");
   return prisma.$transaction(async (tx) => {

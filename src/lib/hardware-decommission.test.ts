@@ -12,6 +12,7 @@ let syncedOwner: string | null;
 const directoryOwner = { employeeId: "EMP1", displayName: "Test Owner", email: "owner@example.test", upn: null, isActive: true };
 let directoryUsers: typeof directoryOwner[];
 let confirmedLoan: boolean;
+let closesLoanOnDecommission: boolean;
 let loanSubmitted: boolean;
 let createdAsset: Fields | null;
 let reftabWrites: number;
@@ -65,6 +66,10 @@ const workflowModel = {
   },
 };
 const auditModel = {
+  findFirstOrThrow: async ({ where }: { where: Fields }) => {
+    const audit = audits.find(entry => Object.entries(where).every(([key, value]) => entry[key] === value));
+    assert.ok(audit); return audit;
+  },
   create: async ({ data }: { data: Fields }) => {
     if (failAuditStart) throw new Error("audit unavailable");
     const entry = { id: `audit-${audits.length}`, ...data };
@@ -77,6 +82,10 @@ const auditModel = {
 before(async () => {
   const models = {
     hardwareDecommission: workflowModel, reconciliationAudit: auditModel,
+    reconciliationJob: { findUniqueOrThrow: async ({ where }: { where: Fields }) => {
+      assert.equal(where.id, "queued");
+      return { recipientEmail: directoryOwner.email };
+    } },
     equipmentAssignment: { findMany: async () => [] },
     unresolvedCollection: { findMany: async () => [] },
     user: { findMany: async () => directoryUsers },
@@ -111,6 +120,7 @@ beforeEach((context) => {
   syncedOwner = null;
   directoryUsers = [];
   confirmedLoan = true;
+  closesLoanOnDecommission = false;
   loanSubmitted = false;
   labels = [{ statid: 9, name: "Decommissioned" }];
   reftabWrites = 0; ninjaWrites = 0; localDeletes = 0;
@@ -159,6 +169,7 @@ beforeEach((context) => {
       const update = JSON.parse(String(init.body));
       assert.equal(update.statid, 9);
       Object.assign(createdAsset, { status: { name: "Decommissioned" }, notes: update.notes });
+      if (closesLoanOnDecommission) confirmedLoan = false;
       return Response.json(createdAsset);
     }
     if (url.pathname === "/api/assets/FRXN7Y2") return createdAsset ? Response.json(createdAsset) : new Response("", { status: 404 });
@@ -215,6 +226,26 @@ for (const verifyLoan of [true, false]) {
     assert.equal(ninjaWrites, 0);
   });
 }
+
+test("a former borrower's laptop stays held if the status change closes its loan, including during recovery", async () => {
+  syncedOwner = "7HILLS\\Owner";
+  directoryUsers = [{ ...directoryOwner, isActive: false }];
+  live.displayName = device.displayName;
+  closesLoanOnDecommission = true;
+  const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission", jobId: "queued" };
+  await assert.rejects(service.startHardwareDecommission({
+    ...input, categoryId: "Laptop", expectedRecipientEmail: directoryOwner.email,
+  }, auto), /not confirmed exactly one active loan/);
+  assert.equal(record().status, "REVIEW_REQUIRED");
+  assert.deepEqual(createdAsset?.status, { name: "Decommissioned" });
+  await assert.rejects(service.verifyHardwareDecommission(id(), actor), /not confirmed exactly one active loan/);
+  assert.equal(record().status, "REVIEW_REQUIRED");
+  confirmedLoan = true;
+  await service.verifyHardwareDecommission(id(), actor);
+  assert.equal(record().status, "AWAITING_CONFIRMATION");
+  assert.equal(reftabWrites, 1);
+  assert.equal(ninjaWrites, 0);
+});
 
 test("automatic decommission stops before creation when the live device or synced owner changes", async () => {
   const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission" };

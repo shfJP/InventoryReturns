@@ -20,6 +20,7 @@ let checkoutFails: boolean;
 let jobs: RecordData[];
 let processNext: typeof import("./reconciliation-jobs").processNextReconciliationJob;
 let computerName: string;
+let displayName: string | null;
 let lastContact: string | null;
 let expectedCheckoutLnid: number;
 let automation: typeof import("./house-reconciliation");
@@ -32,7 +33,7 @@ before(async () => {
   const daysAgo = (days: number) => new Date(referenceTime - days * 86_400_000);
   const models = {
     ninjaOneDevice: { findMany: async () => [{
-      id: "123", systemName: computerName, displayName: null, dnsName: null, netbiosName: null,
+      id: "123", systemName: computerName, displayName, dnsName: null, netbiosName: null,
       nodeClass: "WINDOWS_WORKSTATION", likelyUser,
       offline: true, lastContact,
       detailsJson: JSON.stringify({ lastLoggedOnUser: { userName: login, logonTime: daysAgo(10).toISOString() } }),
@@ -97,6 +98,7 @@ after(() => { if (originalPrisma === undefined) delete globals.prisma; else glob
 beforeEach(() => {
   users = [isaac, house, it, alice];
   computerName = "SHRI-2SGT624-TC";
+  displayName = null;
   lastContact = null;
   expectedCheckoutLnid = 123;
   assignments = [{ assetTag: "0000000468", aid: "0000000468", title: "SHRI-2SGT624-TC", serial: null, assignedToEmployeeId: isaac.employeeId }];
@@ -133,6 +135,25 @@ test("maintenance queues unresolved offline desktop and laptop decommissions onc
   computerName = "SH-OTHER";
   const snapshot = await reconciliation.getOwnerReconciliationResult();
   assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 1);
+});
+
+test("an offline laptop with a matched former borrower leaves manual review and queues one checkout and decommission", async () => {
+  const { scopeReconciliation } = await import("./reconciliation-scope");
+  assignments = [];
+  computerName = "1S4XRQ2";
+  displayName = "ASNOW-LT";
+  login = likelyUser = "7HILLS\\ASnow";
+  lastContact = "2025-06-18T20:50:00Z";
+  const email = "ASnow@example.test";
+  users = [{ employeeId: email, email, upn: null, displayName: "Snow, Andrea", isActive: false }];
+  const snapshot = await reconciliation.getOwnerReconciliationResult();
+  assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 0);
+  assert.equal(scopeReconciliation(snapshot, true).summary.missingReftabCount, 1);
+  assert.equal((await automaticOwners.reconcileAutomaticOwners()).queued, 1);
+  assert.equal((await automaticOwners.reconcileAutomaticOwners()).skipped, 1);
+  assert.equal(jobs[0].action, "decommission-missing-asset");
+  assert.equal(jobs[0].categoryId, "Laptop");
+  assert.equal(jobs[0].recipientEmail, email);
 });
 
 function mockReftab(t: TestContext, liveLoans: unknown = [{ lid: 789, email: isaac.email, aids: ["0000000468"], status: "out" }]) {
