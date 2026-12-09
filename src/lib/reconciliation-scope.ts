@@ -1,6 +1,6 @@
 import type { OwnerReconciliationResult, OwnerReconciliationRow, MissingReftabAssetRow } from "./owner-reconciliation";
 import { isHouseNinjaLogin } from "./missing-reftab-policy";
-import { isAutomaticOwnerLaptop } from "./automatic-owner-policy";
+import { automaticDecommissionCategory, isAutomaticOwnerLaptop } from "./automatic-owner-policy";
 
 export function automaticOwnerPolicy(row: Pick<OwnerReconciliationRow, "ninjaOwnerRaw" | "ninjaDevice">) {
   if (isHouseNinjaLogin(row.ninjaOwnerRaw)) return "House → IT Help";
@@ -8,8 +8,10 @@ export function automaticOwnerPolicy(row: Pick<OwnerReconciliationRow, "ninjaOwn
   return null;
 }
 
-export function automaticImportPolicy(row: Pick<MissingReftabAssetRow, "ninjaOwnerRaw">) {
-  return isHouseNinjaLogin(row.ninjaOwnerRaw) ? "House → IT Help" : null;
+export function automaticImportPolicy(row: MissingReftabAssetRow) {
+  if (isHouseNinjaLogin(row.ninjaOwnerRaw)) return "House → IT Help";
+  const category = automaticDecommissionCategory(row);
+  return category ? `Decommission ${category}` : null;
 }
 
 // Keep the underlying snapshot complete: write validation and inventory exports

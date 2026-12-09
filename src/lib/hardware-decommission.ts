@@ -1,7 +1,9 @@
 import { randomUUID } from "crypto";
 import { prisma } from "./db";
 import { getMissingReftabAssetRow } from "./owner-reconciliation";
-import { createDecommissionedReftabAsset, verifyDecommissionedReftabAsset } from "./ref-tab";
+import { createDecommissionedReftabAsset, resolveDecommissionCategoryId, verifyDecommissionedReftabAsset } from "./ref-tab";
+import { automaticDecommissionCategory, decommissionCategory, DecommissionEligibilityChanged, offlineDecommissionActorId } from "./automatic-owner-policy";
+import { isHouseNinjaLogin } from "./missing-reftab-policy";
 import { decommissionNinjaOneDevice, getNinjaOneDecommissionDevice, NinjaOneWriteError } from "./ninjaone";
 import { runAuditedExternalChange } from "./reconciliation-audit";
 import { ReftabWriteError } from "./reftab-write-error";
@@ -22,9 +24,22 @@ export async function startHardwareDecommission(
   if (existing && existing.assetTag !== input.assetTag) throw new Error("The saved device identity differs from this asset tag. Review its decommission record first.");
   if (existing && existing.status !== "FAILED") return existing;
   const row = await getMissingReftabAssetRow(input.ninjaDeviceId, { retryFailedDecommission: existing?.status === "FAILED" });
+  const automatic = actor.actorEmployeeId === offlineDecommissionActorId;
+  if (automatic && (!row || row.assetTag !== input.assetTag || automaticDecommissionCategory(row) !== input.categoryId)) {
+    throw new DecommissionEligibilityChanged("The device no longer matches the saved automatic decommission policy. Review the saved action.");
+  }
   if (!row || row.assetTag !== input.assetTag) throw new Error("This device is no longer missing from Reftab. Recalculate before continuing.");
-  const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id);
+  const live = await getNinjaOneDecommissionDevice(row.ninjaDevice.id, automatic);
   const eligibility = decommissionEligibility(live);
+  let categoryId = input.categoryId;
+  if (automatic) {
+    const category = decommissionCategory(live);
+    if (!eligibility.eligible || !category || category !== input.categoryId || isHouseNinjaLogin(live.lastLogin) ||
+        !live.likelyUser || live.likelyUser.trim().toLowerCase() !== row.ninjaOwnerRaw?.trim().toLowerCase()) {
+      throw new DecommissionEligibilityChanged("Live NinjaOne data does not confirm the offline device, category and unresolved owner. Review the saved action.");
+    }
+    categoryId = await resolveDecommissionCategoryId(category);
+  }
   if (!eligibility.eligible || !eligibility.lastContact) throw new Error(eligibility.reason);
   const at = new Date();
   const id = existing?.id ?? randomUUID();
@@ -34,7 +49,7 @@ export async function startHardwareDecommission(
     assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id, ninjaUid: live.uid,
     serial: row.serial, model: row.model, title: row.title,
     deviceName: row.ninjaDevice.displayName ?? row.ninjaDevice.systemName ?? row.title ?? row.assetTag,
-    lastContact: eligibility.lastContact, categoryId: input.categoryId, assetNotes, status: "CREATING", error: null,
+    lastContact: eligibility.lastContact, categoryId, assetNotes, status: "CREATING", error: null,
   };
   // The unique device/tag reservation prevents two reviewers creating the same asset.
   if (existing) {
@@ -51,7 +66,7 @@ export async function startHardwareDecommission(
       evidenceJson: JSON.stringify({ ...live, checkedAt: at.toISOString() }),
     }, async () => {
       try {
-        const receipt = await createDecommissionedReftabAsset({ ...row, categoryId: input.categoryId, note: assetNotes });
+        const receipt = await createDecommissionedReftabAsset({ ...row, categoryId, note: assetNotes });
         mayHaveApplied = true;
         return receipt;
       } catch (error) {

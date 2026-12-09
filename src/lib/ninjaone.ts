@@ -58,7 +58,7 @@ export function canDecommissionNinjaOne(): boolean {
   return isNinjaOneConfigured() && NINJAONE_SCOPE.split(/\s+/).includes("management");
 }
 
-export async function getNinjaOneDecommissionDevice(id: string) {
+export async function getNinjaOneDecommissionDevice(id: string, checkOwner = false) {
   const token = await getNinjaOneAccessToken();
   const device = await fetchNinjaOneJson(token, `/api/v2/device/${encodeURIComponent(id)}`, `NinjaOne device ${id}`);
   if (!device || typeof device !== "object" || Array.isArray(device)) {
@@ -66,8 +66,22 @@ export async function getNinjaOneDecommissionDevice(id: string) {
   }
   const record = device as Record<string, unknown>;
   if (String(record.id) !== id) throw new Error("NinjaOne returned a different device.");
+  if (checkOwner && NINJAONE_ENRICH_DEVICE_DETAILS) {
+    // Sync reads these fields from separate endpoints. Use the same evidence
+    // when checking an unresolved owner immediately before an automatic import.
+    const base = `/api/v2/device/${encodeURIComponent(id)}`;
+    record.lastLoggedOnUser ??= await fetchNinjaOneJson(token, `${base}/last-logged-on-user`, `NinjaOne last login ${id}`);
+    if (!findLikelyUser(record)) {
+      record.customFields ??= await fetchNinjaOneJson(token, `${base}/custom-fields`, `NinjaOne custom fields ${id}`);
+    }
+  }
   return {
     id, uid: valueToString(record.uid) ?? null,
+    systemName: valueToString(record.systemName) ?? null,
+    netbiosName: valueToString(record.netbiosName) ?? null,
+    dnsName: valueToString(record.dnsName) ?? null,
+    likelyUser: findLikelyUser(record) ?? null,
+    lastLogin: firstString(record, ["lastLoggedOnUser.userName", "lastLoggedOnUser.username"]) ?? null,
     offline: typeof record.offline === "boolean" ? record.offline : null,
     lastContact: valueToString(record.lastContact) ?? null,
     approvalStatus: valueToString(record.approvalStatus) ?? null,

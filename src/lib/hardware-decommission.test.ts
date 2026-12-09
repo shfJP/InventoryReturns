@@ -8,6 +8,7 @@ const originalPrisma = globals.prisma;
 let saved: Fields | null;
 let audits: Fields[];
 let live: Fields;
+let syncedOwner: string | null;
 let createdAsset: Fields | null;
 let reftabWrites: number;
 let labels: Fields[];
@@ -76,7 +77,7 @@ before(async () => {
     unresolvedCollection: { findMany: async () => [] },
     user: { findMany: async () => [] },
     ninjaOneDevice: {
-      findMany: async () => [device],
+      findMany: async () => [{ ...device, likelyUser: syncedOwner }],
       deleteMany: async () => { localDeletes++; return { count: 1 }; },
     },
     appSetting: { findUnique: async () => null, upsert: async () => ({ count: 1 }) },
@@ -103,6 +104,7 @@ after(() => { if (originalPrisma === undefined) delete globals.prisma; else glob
 beforeEach((context) => {
   const t = context as TestContext;
   saved = null; audits = []; createdAsset = null;
+  syncedOwner = null;
   labels = [{ statid: 9, name: "Decommissioned" }];
   reftabWrites = 0; ninjaWrites = 0; localDeletes = 0;
   live = { id: 123, uid: "stable-uid", offline: true, lastContact: 1712849880, approvalStatus: "APPROVED" };
@@ -118,6 +120,7 @@ beforeEach((context) => {
       }
       assert.equal((init?.headers as Record<string, string>).Authorization, "Bearer mock-token");
       if (url.pathname === "/api/v2/device/123") return Response.json(live);
+      if (url.pathname === "/api/v2/device/123/last-logged-on-user") return Response.json({ userName: syncedOwner });
       assert.equal(url.pathname, "/api/v2/device/123/decommission");
       assert.equal(init?.method, "POST");
       assert.equal(record().status, "REMOVING");
@@ -131,6 +134,7 @@ beforeEach((context) => {
     }
     assert.equal(url.origin, "https://reftab.workflow.test");
     if (url.pathname === "/api/status") return Response.json(labels);
+    if (url.pathname === "/api/categories") return Response.json([{ cid: 10, name: "Decomissioned Laptop" }, { cid: 18, name: "Laptop" }]);
     if (url.pathname === "/api/assets/FRXN7Y2") return createdAsset ? Response.json(createdAsset) : new Response("", { status: 404 });
     assert.equal(url.pathname, "/api/assets");
     assert.equal(init?.method, "POST");
@@ -139,10 +143,37 @@ beforeEach((context) => {
     reftabWrites++;
     if (reftabOutcome === "rejected") return new Response("Validation failed", { status: 400 });
     const body = JSON.parse(String(init?.body));
+    assert.equal(body.cid, Number(record().categoryId));
     createdAsset = { aid: body.aid, status: { name: "Decommissioned" }, notes: reftabOutcome === "bad notes" ? "truncated" : body.notes };
     if (reftabOutcome === "timeout") throw new Error("connection lost after creation");
     return Response.json({ aid: body.aid });
   });
+});
+
+test("automatic offline laptop imports into Laptop and waits for visual confirmation", async () => {
+  syncedOwner = "7HILLS\\former";
+  live.systemName = device.systemName;
+  const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission", jobId: "queued" };
+  await service.startHardwareDecommission({ ...input, categoryId: "Laptop" }, auto);
+  assert.equal(record().status, "AWAITING_CONFIRMATION");
+  assert.equal(record().categoryId, "18");
+  assert.equal(audits[0].jobId, "queued");
+  assert.equal(audits[0].actorEmployeeId, auto.actorEmployeeId);
+  assert.equal(reftabWrites, 1);
+  assert.equal(ninjaWrites, 0);
+});
+
+test("automatic decommission stops before creation when the live device or synced owner changes", async () => {
+  const auto = { ...actor, actorEmployeeId: "system:offline-device-decommission" };
+  syncedOwner = "7HILLS\\former";
+  for (const changed of [{ systemName: "PC-1" }, { systemName: device.systemName, offline: false },
+    { systemName: device.systemName, offline: true, ownerEmail: "different@example.org" }]) {
+    Object.assign(live, changed);
+    await assert.rejects(service.startHardwareDecommission({ ...input, categoryId: "Laptop" }, auto), /Live NinjaOne/);
+  }
+  syncedOwner = null;
+  await assert.rejects(service.startHardwareDecommission({ ...input, categoryId: "Laptop" }, auto), /no longer matches/);
+  assert.equal(reftabWrites, 0);
 });
 
 test("owner-independent creation persists notes and waits for visual confirmation", async () => {

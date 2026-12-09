@@ -1809,41 +1809,71 @@ export async function reconcileReftabAssetOwner(input: ReftabOwnerReconciliation
 
   const aid = input.aid ?? currentLoan.assignment.aid ?? input.assetTag;
   const note = input.note ?? `Owner reconciliation approved from NinjaOne for ${input.assetTag}.`;
-  await sendReftabJson(checkinEndpoint(currentLoan.loanId), "PUT", `Reftab check-in loan ${currentLoan.loanId}`, {
-    status: "in",
-    notes: note,
-  });
-  await checkoutReftabAsset(input.assetTag, aid, checkoutRef, note).catch((error) => {
-    throw new ReftabWriteError(`Asset was checked in, but checkout failed: ${error instanceof Error ? error.message : String(error)}`, "partial");
-  });
-
+  await transferLoan(currentLoan.loanId, input.assetTag, aid, checkoutRef, note);
   return { loanId: currentLoan.loanId, loaneeId: checkoutRef.value };
 }
 
-// Read back the exact asset and loanee before resolving an uncertain queued write.
-// A missing loan or an ambiguous/missing email is never treated as success.
-export async function verifyReftabQueuedOwner(assetTag: string, email: string) {
-  // Read all filtered matches to resolve recipient IDs without loading
-  // unrelated borrowers. Never trust q alone as proof of recipient identity.
-  const loanees = await fetchAllReftabLoanees(undefined, email);
-  const maps = buildLoaneeMaps(loanees.filter((loanee) => normalizeKey(loanee.email) === normalizeKey(email)));
-  const matches: Record<string, unknown>[] = [];
+async function transferLoan(loanId: string, assetTag: string, aid: string, checkoutRef: ReftabCheckoutRef, note: string) {
+  await sendReftabJson(checkinEndpoint(loanId), "PUT", `Reftab check-in loan ${loanId}`, {
+    status: "in",
+    notes: note,
+  });
+  await checkoutReftabAsset(assetTag, aid, checkoutRef, note).catch((error) => {
+    throw new ReftabWriteError(`Asset was checked in, but checkout failed: ${error instanceof Error ? error.message : String(error)}`, "partial");
+  });
+}
+
+// An empty loan list authorizes a checkout. Never interpret a malformed or
+// unfiltered response as proof that the asset is available.
+async function inspectAssetLoan(assetTag: string) {
+  let current: { record: Record<string, unknown>; loanId: string; shared: boolean } | undefined;
   for (let offset = 0; offset < 500_000; offset += ASSETS_LIMIT) {
-    const loans = listFromResponse(await fetchReftabJson(
-      `loans?limit=${ASSETS_LIMIT}&offset=${offset}&status=out&aid=${encodeURIComponent(assetTag)}`, `Verify Reftab loans offset ${offset}`));
+    const data = await fetchReftabJson(
+      `loans?limit=${ASSETS_LIMIT}&offset=${offset}&status=out&aid=${encodeURIComponent(assetTag)}`, `Reftab loans offset ${offset}`);
+    const page = Array.isArray(data) ? data : ["loans", "results", "items", "data"]
+      .map(key => (data as Record<string, unknown> | null)?.[key]).find(Array.isArray);
+    if (!Array.isArray(page)) throw new Error("Unexpected Reftab loans response.");
+    const loans = page.flat();
     for (const loan of loans) {
-      if (!isCurrentLoanRecord(loan)) continue;
-      const assignee = getLoanAssignee(loan, maps) || "current-loanee";
-      if (assignmentsFromLoan(loan, assignee, combineManagerInfo(managerInfoFromLoanee(loaneeFromRecord(loan, maps)), managerInfoFromRecord(loan))).some((item) => sameReftabAsset(item, { assetTag }))) matches.push(loan);
-    }
-    if (loans.length < ASSETS_LIMIT) {
-      if (matches.length !== 1 || normalizeKey(loaneeFromRecord(matches[0], maps)?.email) !== normalizeKey(email)) {
-        throw new Error("Reftab has not confirmed exactly one active loan to the approved recipient. The action remains held for review.");
+      if (!loan || typeof loan !== "object" || Array.isArray(loan)) throw new Error("Invalid Reftab loan record.");
+      if (!isCurrentLoanRecord(loan) || normalizedStatusText(firstString(loan, ["status", "loan.status"])) === "in") continue;
+      const loanId = loanIdFromRecord(loan);
+      const assets = assignmentsFromLoan(loan, "", {});
+      const ids = assets.map(asset => asset.aid ?? asset.asset_tag);
+      if (!loanId || !ids.includes(assetTag) || current) {
+        throw new Error(`Reftab has not confirmed exactly one active loan for ${assetTag}. Inspect its current loans.`);
       }
-      return { assetTag, recipientEmail: email, verifiedAt: new Date().toISOString() };
+      current = { record: loan, loanId, shared: loanItemCount(loan) > 1 || new Set(ids).size > 1 };
     }
+    if (loans.length < ASSETS_LIMIT) return current;
   }
   throw new Error("Reftab verification exceeded the loan scan limit.");
+}
+
+async function loanBelongsTo(loan: Record<string, unknown>, email: string) {
+  const direct = getLoanAssignee(loan, buildLoaneeMaps([]));
+  const directMatches = direct?.includes("@") ? normalizeKey(direct) === normalizeKey(email) : undefined;
+  const lnid = firstString(loan, ["lnid", "loanee.lnid", "loan.lnid"]);
+  const uid = firstString(loan, ["loan_uid", "uid", "loanee.uid", "loan.loan_uid", "loan.uid"]);
+  if (!lnid && !uid) {
+    if (directMatches === undefined) throw new Error("Reftab did not identify the current borrower.");
+    return directMatches;
+  }
+  const loanees = await fetchAllReftabLoanees(undefined, email);
+  const approved = loanees.filter(loanee => normalizeKey(loanee.email) === normalizeKey(email));
+  const idMatches = approved.some(loanee =>
+    (lnid !== undefined && lnid === valueToString(loanee.lnid)) ||
+    (uid !== undefined && uid === valueToString(loanee.uid)));
+  if (directMatches !== undefined && directMatches !== idMatches) throw new Error("Reftab returned conflicting borrower details.");
+  return idMatches;
+}
+
+export async function verifyReftabQueuedOwner(assetTag: string, email: string) {
+  const loan = await inspectAssetLoan(assetTag);
+  if (!loan || !await loanBelongsTo(loan.record, email)) {
+    throw new Error("Reftab has not confirmed exactly one active loan to the approved recipient. The action remains held for review.");
+  }
+  return { assetTag, recipientEmail: email, verifiedAt: new Date().toISOString() };
 }
 
 export type ReftabCreateInput = {
@@ -1970,6 +2000,15 @@ export async function fetchReftabCategories(): Promise<Array<{ categoryId: strin
   }
 
   return categories;
+}
+
+export async function resolveDecommissionCategoryId(category: "Desktop" | "Laptop"): Promise<string> {
+  const configured = category === "Desktop" ? REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID : REF_TAB_CREATE_ASSET_LAPTOP_CATEGORY_ID;
+  if (configured) return configured;
+  const names = [category.toLowerCase(), `${category.toLowerCase()}s`];
+  const matches = (await fetchReftabCategories()).filter(item => names.includes(item.name.trim().toLowerCase()));
+  if (matches.length === 1) return matches[0].categoryId;
+  throw new Error(`Set REF_TAB_CREATE_ASSET_${category.toUpperCase()}_CATEGORY_ID to the intended Reftab category. Could not identify a unique ${category} category.`);
 }
 
 async function inferCreateAssetCategoryIdFromReftab(input: ReftabCreateInput): Promise<string | undefined> {
@@ -2143,14 +2182,48 @@ export async function createDecommissionedReftabAsset(
   }
 }
 
-export async function createAndAssignReftabAsset(input: ReftabCreateAndAssignInput): Promise<{ aid: string; loaneeId: string }> {
+async function alignExistingHouseLoan(asset: Record<string, unknown>, aid: string, input: ReftabOwnerReconciliationInput) {
+  if (firstString(asset, ["aid", "id"]) !== aid) throw new Error("Reftab returned a different asset than requested.");
+  const status = firstString(asset, ["status.name", "statusName", "statname", "status"]);
+  const statusId = firstString(asset, ["statid", "status.statid"]);
+  if (isDecommissioned(status) || (!status && statusId && statusId === String(await getDecommissionedReftabStatusId()))) {
+    throw new Error("The Reftab asset is decommissioned. House assignment stopped.");
+  }
+  const loan = await inspectAssetLoan(aid);
+  if (loan && await loanBelongsTo(loan.record, input.newOwnerEmail)) {
+    return { aid, loanId: loan.loanId, outcome: "already-assigned" as const };
+  }
+  if (loan?.shared) throw new Error("This Reftab loan contains multiple items. Inspect it before transferring the asset.");
+  const recipient = await checkoutRefForUser({ employeeId: "", email: input.newOwnerEmail, displayName: input.newOwnerName });
+  const note = input.note ?? `Assign ${aid} to ${input.newOwnerEmail} under the House policy.`;
+  if (loan) {
+    await transferLoan(loan.loanId, input.assetTag, aid, recipient, note);
+    return { aid, loanId: loan.loanId, loaneeId: recipient.value, outcome: "transferred" as const };
+  }
+  await checkoutReftabAsset(input.assetTag, aid, recipient, note);
+  return { aid, loaneeId: recipient.value, outcome: "checked-out" as const };
+}
+
+export async function reconcileExistingHouseAsset(input: ReftabOwnerReconciliationInput) {
+  const aid = input.aid ?? input.assetTag;
+  const asset = await getReftabAsset(aid);
+  if (!asset) throw new Error("The expected Reftab asset is missing. Refresh inventory before retrying.");
+  return alignExistingHouseLoan(asset, aid, input);
+}
+
+export async function createAndAssignReftabAsset(input: ReftabCreateAndAssignInput) {
+  const house = input.categoryPolicy === "desktop";
+  if (house) {
+    const asset = await getReftabAsset(input.assetTag);
+    if (asset) return alignExistingHouseLoan(asset, input.assetTag, input);
+  }
   // Resolve required metadata before any loanee creation or asset write.
   const categoryId = await inferCreateAssetCategoryId(input);
   if (!categoryId) {
     throw new Error("Could not determine a Reftab category id for this new asset. Select a category in the import dialog, or configure REF_TAB_CREATE_ASSET_CATEGORY_ID (or the desktop/laptop/tablet defaults). No asset was created.");
   }
   const numericCategoryId = numericRequiredId(categoryId, "Category ID");
-  if (await getReftabAsset(input.assetTag)) {
+  if (!house && await getReftabAsset(input.assetTag)) {
     throw new Error("This asset already exists in Reftab. Sync and inspect its loan before retrying.");
   }
   const checkoutRef = await checkoutRefForUser({ employeeId: input.newOwnerEmployeeId, email: input.newOwnerEmail, displayName: input.newOwnerName });
@@ -2181,7 +2254,7 @@ export async function createAndAssignReftabAsset(input: ReftabCreateAndAssignInp
     throw new ReftabWriteError(`Asset ${aid} was created, but checkout failed: ${error instanceof Error ? error.message : String(error)}`, "partial");
   });
 
-  return { aid, loaneeId: checkoutRef.value };
+  return { aid, loaneeId: checkoutRef.value, ...(house ? { outcome: "created-and-assigned" as const } : {}) };
 }
 
 /**

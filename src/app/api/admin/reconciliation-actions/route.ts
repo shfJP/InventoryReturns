@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getAccessProfile } from "@/lib/access-control";
 import { prisma } from "@/lib/db";
 import { markReviewChanged } from "@/lib/ownership-review";
+import { offlineDecommissionActorId } from "@/lib/automatic-owner-policy";
 
 export const dynamic = "force-dynamic";
 const schema = z.object({ id: z.string().min(1), action: z.enum(["retry", "cancel"]),
@@ -17,6 +18,9 @@ export async function POST(req: NextRequest) {
     const { id, action, categoryId } = parsed.data;
     await prisma.$transaction(async (tx) => {
       const job = await tx.reconciliationJob.findUniqueOrThrow({ where: { id } });
+      if (categoryId && job.actorEmployeeId === offlineDecommissionActorId) {
+        throw new Error("This automation selects the Desktop or Laptop category from the hostname. Retry after correcting the Reftab category configuration.");
+      }
       if (!(action === "retry" ? ["FAILED"] : ["FAILED", "BLOCKED"]).includes(job.status)) {
         throw new Error("This action cannot be changed in its current state. Uncertain writes must be verified first.");
       }

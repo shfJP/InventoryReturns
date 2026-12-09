@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { OwnerReconciliationResult } from "@/lib/owner-reconciliation";
-import { automaticOwnerPolicy } from "@/lib/reconciliation-scope";
+import { automaticImportPolicy, automaticOwnerPolicy } from "@/lib/reconciliation-scope";
 import { ReconciliationAuditTable } from "../owner-reconciliation/reconciliation-audit-table";
 
 type ResponseData = OwnerReconciliationResult & {
@@ -40,11 +40,15 @@ export default function AutomatedReconciliationPage() {
       previous: row.reftabOwner?.displayName ?? row.reftabOwnerEmployeeId,
       next: automaticOwnerPolicy(row)?.startsWith("House") ? "ithelp@sevenhills.org" : row.ninjaOwner.email,
     })),
-    ...(data?.missingReftabRows ?? []).map((row) => ({
-      key: row.id, asset: row.assetTag, device: row.ninjaDevice.systemName ?? row.ninjaDevice.id,
-      policy: "House → IT Help", action: "Create asset and assign", previous: "Missing from Reftab",
-      next: "ithelp@sevenhills.org",
-    })),
+    ...(data?.missingReftabRows ?? []).map((row) => {
+      const policy = automaticImportPolicy(row);
+      const house = policy === "House → IT Help";
+      return {
+        key: row.id, asset: row.assetTag, device: row.ninjaDevice.systemName ?? row.ninjaDevice.id,
+        policy, action: house ? "Import and assign" : "Import with Decommissioned status",
+        previous: "Missing from Reftab", next: house ? "ithelp@sevenhills.org" : "Unassigned",
+      };
+    }),
   ];
   const run = data?.automationRun;
   return <div className="space-y-6">
@@ -52,7 +56,7 @@ export default function AutomatedReconciliationPage() {
       <div>
         <h1 className="text-2xl font-bold">Automated Reconciliation</h1>
         <p className="text-[var(--muted)]">House computers go to ithelp@sevenhills.org. Existing computers ending in -LT follow their active NinjaOne owner.</p>
-        <p className="text-sm text-[var(--muted)]">Ownership changes check in the existing loan and check out to the new owner. Missing ordinary laptops still require <Link href="/admin/owner-reconciliation" className="underline">manual remediation</Link>.</p>
+        <p className="text-sm text-[var(--muted)]">Missing PCs and laptops with an owner outside the directory and over a year offline are imported as Decommissioned. Other missing devices are listed in <Link href="/admin/owner-reconciliation" className="underline">Ownership Review</Link> or No Owner Signal.</p>
       </div>
       <button className="btn-secondary" disabled={busy} onClick={() => void load(true)}>{busy ? "Refreshing..." : "Refresh status"}</button>
     </div>
@@ -71,7 +75,7 @@ export default function AutomatedReconciliationPage() {
     <section className="overflow-hidden rounded-lg border border-[var(--border)] bg-white">
       <div className="p-4">
         <h2 className="font-semibold">Pending automation ({pending.length})</h2>
-        <p className="text-sm text-[var(--muted)]">{data?.rows.length ?? 0} owner changes · {data?.missingReftabRows.length ?? 0} House imports. Calculated from synced inventory{data ? ` at ${new Date(data.cache.generatedAt).toLocaleString()}` : ""}. Completed items leave this queue.</p>
+        <p className="text-sm text-[var(--muted)]">{data?.rows.length ?? 0} owner changes · {data?.missingReftabRows.length ?? 0} asset imports. Queued actions appear in Actions &amp; Audit.</p>
       </div>
       <div className="overflow-x-auto"><table className="w-full">
         <thead><tr>{["Asset / device", "Policy", "Current Reftab owner", "Target owner", "Action"].map((label) => <th className="table-header" key={label}>{label}</th>)}</tr></thead>

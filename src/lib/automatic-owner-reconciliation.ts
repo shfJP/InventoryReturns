@@ -1,7 +1,7 @@
 import { getOwnerReconciliationResult } from "./owner-reconciliation";
 import { isHouseNinjaLogin } from "./missing-reftab-policy";
 import { enqueueReconciliation, outstandingJobStatuses } from "./reconciliation-jobs";
-import { isAutomaticOwnerLaptop } from "./automatic-owner-policy";
+import { automaticDecommissionCategory, isAutomaticOwnerLaptop, offlineDecommissionActorId } from "./automatic-owner-policy";
 import { prisma } from "./db";
 
 const actor = {
@@ -21,6 +21,11 @@ export async function reconcileAutomaticOwners(includeLaptops = true) {
       assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id, action: "add-missing-asset" as const,
       house: true,
     })),
+    ...result.missingReftabRows.flatMap((row) => {
+      const categoryId = includeLaptops && automaticDecommissionCategory(row);
+      return categoryId ? [{ assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id,
+        action: "decommission-missing-asset" as const, categoryId, house: false }] : [];
+    }),
   ];
   let queued = 0;
   let skipped = 0;
@@ -39,7 +44,10 @@ export async function reconcileAutomaticOwners(includeLaptops = true) {
       if (reserved) { skipped++; continue; }
       // Persist automation decisions through the same queue as staff approvals.
       // Failures remain reserved and are retried by the worker/maintenance job.
-      await enqueueReconciliation(candidate, candidate.house ? actor : {
+      await enqueueReconciliation(candidate, candidate.action === "decommission-missing-asset" ? {
+        actorEmployeeId: offlineDecommissionActorId,
+        actorName: "Automatic offline device decommission", actorEmail: null,
+      } : candidate.house ? actor : {
         actorEmployeeId: "system:laptop-reconciliation",
         actorName: "Automatic -LT ownership reconciliation", actorEmail: null,
       });

@@ -1,7 +1,7 @@
 import { prisma } from "./db";
 import { getOwnerReconciliationRow } from "./owner-reconciliation";
 import { HOUSE_REFTAB_EMAIL, isHouseNinjaLogin } from "./missing-reftab-policy";
-import { reconcileReftabAssetOwner } from "./ref-tab";
+import { reconcileExistingHouseAsset, reconcileReftabAssetOwner } from "./ref-tab";
 import { runAuditedReftabChange } from "./reconciliation-audit";
 import { invalidateOwnerReconciliationCache } from "./owner-reconciliation-cache";
 import { isAutomaticOwnerLaptop } from "./automatic-owner-policy";
@@ -42,7 +42,7 @@ export async function reconcileOwner(
       proposedOwnerEmployeeId: owner?.employeeId ?? email,
       proposedOwnerName: house ? `IT Help (${email})` : row.ninjaOwner.displayName,
       notes: note, evidenceJson: JSON.stringify({ ...row.ownerEvidence, ninjaOwnerRaw: row.ninjaOwnerRaw, recipientEmail: email }),
-    }, () => reconcileReftabAssetOwner({
+    }, async () => (house ? reconcileExistingHouseAsset : reconcileReftabAssetOwner)({
       assetTag: row.assetTag, aid: row.aid,
       // Match House loans by the designated email, never a directory alias.
       newOwnerEmployeeId: house ? "" : row.ninjaOwner.employeeId,

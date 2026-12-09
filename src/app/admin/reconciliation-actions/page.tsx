@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatContactTimestamp } from "@/lib/date-time";
+import { offlineDecommissionActorId } from "@/lib/automatic-owner-policy";
 import { ReconciliationAuditTable } from "../owner-reconciliation/reconciliation-audit-table";
 import { HardwareDecommissionPanel } from "../owner-reconciliation/hardware-decommission-panel";
 
@@ -112,10 +113,10 @@ export default function ReconciliationActionsPage() {
           <td className="table-cell max-w-lg space-y-2"><p className="break-words text-sm text-red-700">{job.error}</p>
             {job.status === "FAILED" && <div className="flex flex-wrap gap-2">
               <button className="btn-secondary" disabled={Boolean(busy)} onClick={() => void manage(job, "retry")}>Retry now</button>
-              <button className="btn-secondary" disabled={Boolean(busy)} onClick={() => {
+              {job.actorEmployeeId !== offlineDecommissionActorId && <button className="btn-secondary" disabled={Boolean(busy)} onClick={() => {
                 const category = window.prompt("Reftab category ID for this saved action:");
                 if (category && /^[1-9]\d*$/.test(category.trim())) void manage(job, "retry", category.trim());
-              }}>Set category &amp; retry</button>
+              }}>Set category &amp; retry</button>}
             </div>}
             {["FAILED", "BLOCKED"].includes(job.status) && <button className="btn-secondary" disabled={Boolean(busy)} onClick={() => void manage(job, "cancel")}>Return to review</button>}
             {job.status === "REVIEW_REQUIRED" && <p className="text-sm">Automatic readback will confirm the approved result when available. Check Reftab and the linked audit if the result remains unconfirmed.</p>}

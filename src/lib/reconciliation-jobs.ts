@@ -3,6 +3,7 @@ import { reconcileOwner } from "./reconcile-owner";
 import { addMissingReftabAsset } from "./missing-reftab-asset";
 import { getOwnerReconciliationRow, getMissingReftabAssetRow, type OwnerReconciliationRow, type MissingReftabAssetRow } from "./owner-reconciliation";
 import { missingReftabRecipient } from "./missing-reftab-policy";
+import { DecommissionEligibilityChanged, offlineDecommissionActorId } from "./automatic-owner-policy";
 import { startHardwareDecommission } from "./hardware-decommission";
 import { approvedRecipientMatches, failedJobStatus, retryAt } from "./reconciliation-queue-policy";
 import { syncReftabToDb, verifyReftabQueuedOwner } from "./ref-tab";
@@ -113,7 +114,9 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
     await tx.reconciliationAudit.create({ data: {
       ...actor, jobId: saved.id, action: "queue-action", status: "SUCCEEDED",
       assetTag: input.assetTag, ninjaDeviceId: input.ninjaDeviceId,
-      notes: `Decision saved for ${input.action}${recipient ? ` to ${recipient.email}` : ""}. Execution pending.`,
+      notes: actor.actorEmployeeId === offlineDecommissionActorId
+        ? `Queued ${input.categoryId} for decommission in Reftab. Owner not in directory and offline over one year.`
+        : `Decision saved for ${input.action}${recipient ? ` to ${recipient.email}` : ""}. Execution pending.`,
       completedAt: new Date(),
     } });
     await markReviewChanged(tx);
@@ -169,10 +172,16 @@ export async function processNextReconciliationJob() {
         status: { in: ["PENDING", "REVIEW_REQUIRED"] },
       }, select: { id: true } });
       if (unfinished) throw new Error(`Unconfirmed Reftab write (Audit ${unfinished.id}). Check Reftab before retrying.`);
+      let executeAction = job.action;
       if (job.action !== "decommission-missing-asset") {
-        const row = job.action === "reassign-owner"
+        let row = job.action === "reassign-owner"
           ? await getOwnerReconciliationRow(job.assetTag, job.ninjaDeviceId)
           : await getMissingReftabAssetRow(job.ninjaDeviceId);
+        // A sync can discover the asset between a House import approval and its retry.
+        if (!row && job.action === "add-missing-asset" && job.actorEmployeeId === "system:house-reconciliation") {
+          row = await getOwnerReconciliationRow(job.assetTag, job.ninjaDeviceId);
+          executeAction = "reassign-owner";
+        }
         changedRecipient = !row || row.assetTag !== job.assetTag || !approvedRecipientMatches(job.recipientEmail, missingReftabRecipient(row)?.email);
         if (changedRecipient) throw new Error("Inventory or approved recipient changed. Review this saved action; it will not be redirected automatically.");
       }
@@ -181,7 +190,7 @@ export async function processNextReconciliationJob() {
         requireHouse: job.actorEmployeeId === "system:house-reconciliation",
         requireLaptop: job.actorEmployeeId === "system:laptop-reconciliation" };
       const actor = { actorEmployeeId: job.actorEmployeeId, actorName: job.actorName, actorEmail: job.actorEmail, jobId: job.id };
-      const changed = job.action === "add-missing-asset" ? await addMissingReftabAsset(input, actor)
+      const changed = executeAction === "add-missing-asset" ? await addMissingReftabAsset(input, actor)
         : job.action === "decommission-missing-asset"
           ? await startHardwareDecommission({ ...input, categoryId: job.categoryId! }, actor)
           : await reconcileOwner(input, actor);
@@ -200,7 +209,7 @@ export async function processNextReconciliationJob() {
       action: { in: ["reassign-owner", "add-missing-asset", "decommission-missing-asset"] },
     }, select: { id: true } });
     const message = error instanceof Error ? error.message : String(error);
-    const status = failedJobStatus(Boolean(unfinished) || completedChange, changedRecipient || message.startsWith("Approved recipient changed."));
+    const status = failedJobStatus(Boolean(unfinished) || completedChange, changedRecipient || error instanceof DecommissionEligibilityChanged || message.startsWith("Approved recipient changed."));
     await prisma.$transaction(async (tx) => {
       const changed = await tx.reconciliationJob.updateMany({ where: { id: job.id, status: "RUNNING" }, data: {
         status, error: message, completedAt: new Date(),

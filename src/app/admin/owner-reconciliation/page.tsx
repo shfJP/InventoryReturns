@@ -488,7 +488,7 @@ export default function OwnerReconciliationPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[var(--text)]">Active Employee Owner Reconciliation</h1>
-          <p className="text-sm text-[var(--muted)]">Manual remediation queue. House assignments and eligible -LT owner changes appear in <Link href="/admin/automated-reconciliation" className="text-[var(--accent)] underline">Automated Reconciliation</Link>. Devices without an owner signal appear in <Link href="/admin/no-owner-signal" className="text-[var(--accent)] underline">No Owner Signal</Link> and are excluded from this queue and its counts. Excel reports include the full inventory.</p>
+          <p className="text-sm text-[var(--muted)]">House assignments, eligible -LT owner changes, and eligible offline decommissions appear in <Link href="/admin/automated-reconciliation" className="text-[var(--accent)] underline">Automated Reconciliation</Link>. Devices without an owner signal appear in <Link href="/admin/no-owner-signal" className="text-[var(--accent)] underline">No Owner Signal</Link>. Counts here cover manual review. Excel reports include the full inventory.</p>
           <p className="text-[var(--muted)]">{rows.length} owner mismatch{rows.length === 1 ? "" : "es"}, {missingReftabRows.length} missing from Reftab</p>
           {cache && <p className="mt-1 text-xs text-[var(--muted)]">Calculated {new Date(cache.generatedAt).toLocaleString()} · {cache.hit ? "cached result" : "fresh result"} · deferred reviews return after {deferHours} hour(s)</p>}
         </div>

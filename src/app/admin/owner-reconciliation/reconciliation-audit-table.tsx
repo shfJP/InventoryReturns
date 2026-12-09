@@ -28,6 +28,19 @@ function savedEvidence(json: string | null): OwnerLoginEvidence | null {
   } catch { return null; }
 }
 
+function houseOutcome(row: AuditEntry) {
+  if (row.status !== "SUCCEEDED" || !row.resultJson) return null;
+  try {
+    switch (JSON.parse(row.resultJson)?.outcome) {
+      case "already-assigned": return "Verified the existing loan to IT Help. No change was needed.";
+      case "checked-out": return "Checked out the existing asset to IT Help.";
+      case "transferred": return "Checked in the previous loan and checked out the asset to IT Help.";
+      case "created-and-assigned": return "Created the Desktop asset and checked it out to IT Help.";
+    }
+  } catch { /* Older audits may have no structured result. */ }
+  return null;
+}
+
 export function ReconciliationAuditTable({ refreshKey, automated = false, jobId }: { refreshKey: number; automated?: boolean; jobId?: string }) {
   const [rows, setRows] = useState<AuditEntry[]>([]);
   const [page, setPage] = useState(1);
@@ -113,7 +126,8 @@ export function ReconciliationAuditTable({ refreshKey, automated = false, jobId 
                 {row.proposedOwnerName && <div className="text-xs text-[var(--muted)]">{row.proposedOwnerEmployeeId}</div>}
               </td>
               <td className="table-cell max-w-md space-y-1 break-words text-xs">
-                {row.reason && <p>{row.reason}</p>}{row.notes && <p>{row.notes}</p>}
+                {row.reason && <p>{row.reason}</p>}{row.notes && <p>{row.action === "add-missing-asset" && "Requested action: "}{row.notes}</p>}
+                {houseOutcome(row)}
                 {row.error && <p className="text-red-700">{row.error}</p>}
                 {["PENDING", "REVIEW_REQUIRED"].includes(row.status) && <p>Check {row.action.includes("ninja-decommission") || row.action === "decommission-ninja-device" ? "NinjaOne" : "Reftab"} before retrying.</p>}
                 {row.correctionRequestId && <p>Correction request: {row.correctionRequestId}</p>}
@@ -121,7 +135,7 @@ export function ReconciliationAuditTable({ refreshKey, automated = false, jobId 
                 <details><summary className="cursor-pointer text-[var(--muted)]">Audit reference</summary>
                   <p>{row.id}</p>
                   {row.jobId && <p>Saved action: {row.jobId}</p>}
-                  <p>Completed: {formatContactTimestamp(row.completedAt, "Not recorded")}</p>
+                  <p>Attempt ended: {formatContactTimestamp(row.completedAt, "Not recorded")}</p>
                 </details>
               </td>
             </tr>;

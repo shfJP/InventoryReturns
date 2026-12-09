@@ -17,6 +17,8 @@ let unresolved: RecordData[];
 let audits: RecordData[];
 let writes: { path: string; body: RecordData }[];
 let existingLiveAsset: boolean;
+let existingStatus: string;
+let liveLoans: unknown;
 let checkoutFails: boolean;
 let auditFails: boolean;
 let cacheInvalidations: number;
@@ -115,6 +117,8 @@ beforeEach(() => {
   jobs = [];
   writes = [];
   existingLiveAsset = checkoutFails = auditFails = false;
+  existingStatus = "Available";
+  liveLoans = [];
   cacheInvalidations = 0;
   computerName = "HOUSE-DT01";
   categories = [{ cid: 789, name: "Laptops" }, { cid: 456, name: "OptiPlex Desktops" }];
@@ -127,7 +131,17 @@ function mockReftab(t: TestContext, expectedLoaneeId = 123) {
     const url = new URL(value);
     assert.equal(url.origin, "https://reftab.house.test");
     if (init?.method === "GET" && url.pathname === "/api/assets/HOUSE01") {
-      return existingLiveAsset ? Response.json({ aid: "HOUSE01" }) : new Response(null, { status: 404 });
+      return existingLiveAsset ? Response.json({ aid: "HOUSE01", statusName: existingStatus }) : new Response(null, { status: 404 });
+    }
+    if (init?.method === "GET" && url.pathname === "/api/loans") {
+      assert.equal(url.searchParams.get("aid"), "HOUSE01");
+      return Response.json(liveLoans);
+    }
+    if (init?.method === "PUT" && url.pathname === "/api/loans/789") {
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.status, "in");
+      writes.push({ path: url.pathname, body });
+      return Response.json({});
     }
     if (init?.method === "GET" && url.pathname === "/api/loanees") {
       return Response.json([
@@ -197,9 +211,9 @@ for (const withDirectoryOwner of [false, true]) {
     if (withDirectoryOwner) directoryOwner = owner;
     const result = await service.addMissingReftabAsset(input, actor);
     assert.equal(result.recipient.email, "ithelp@sevenhills.org");
-    assert.deepEqual(result.result, { aid: "HOUSE01", loaneeId: "123" });
+    assert.deepEqual(result.result, { aid: "HOUSE01", loaneeId: "123", outcome: "created-and-assigned" });
     assert.deepEqual(writes.map((item) => item.path), ["/api/assets", "/api/loans"]);
-    assert.match(String(writes[0].body.notes), /7HILLS\\house.*loaned to ithelp@sevenhills.org/);
+    assert.match(String(writes[0].body.notes), /7HILLS\\house.*Requested Reftab borrower: ithelp@sevenhills.org/);
     assert.equal(writes[0].body.aid, "HOUSE01");
     assert.equal(writes[0].body.id, undefined);
     assert.equal(writes[0].body.serial, "HOUSE01");
@@ -262,13 +276,43 @@ test("rejects a stale asset identity without contacting Reftab", async (t) => {
   assert.equal(writes.length, 0);
 });
 
-test("checks Reftab itself for an existing asset before creating or loaning it", async (t) => {
-  mockReftab(t);
-  existingLiveAsset = true;
-  await assert.rejects(service.addMissingReftabAsset(input, actor), /already exists in Reftab/);
-  assert.equal(writes.length, 0);
-  assert.equal(audits[0].status, "FAILED");
-});
+const loan = { lid: 789, lnid: 123, aids: ["HOUSE01"], status: "out" };
+for (const [outcome, loans, paths] of [
+  ["already-assigned", [loan], []],
+  ["already-assigned", [{ ...loan, lnid: undefined, loaneeEmail: owner.email }], []],
+  ["checked-out", [], ["/api/loans"]],
+  ["transferred", [{ ...loan, lnid: 999 }], ["/api/loans/789", "/api/loans"]],
+] as const) {
+  test(`saved House import reconciles an existing asset: ${outcome} (${JSON.stringify(loans)})`, async (t) => {
+    mockReftab(t);
+    await automation.reconcileHouseDevices();
+    Object.assign(jobs[0], { status: "FAILED", attempts: 1 });
+    existingLiveAsset = true;
+    categories = [];
+    liveLoans = loans;
+    await processNext();
+    assert.equal(jobs[0].status, "SUCCEEDED", jobs[0].error);
+    assert.deepEqual(writes.map(w => w.path), paths);
+    assert.equal(JSON.parse(String(audits.at(-1)?.resultJson)).outcome, outcome);
+    assert.equal(unresolved[0].employeeEmail, owner.email);
+  });
+}
+
+for (const [reason, loans] of [
+  ["malformed response", {}], ["unidentified borrower", [{ ...loan, lnid: null }]],
+  ["ambiguous loans", [loan, { ...loan, lid: 790 }]], ["wrong asset", [{ ...loan, aids: ["OTHER"] }]],
+  ["shared loan", [{ ...loan, lnid: 999, aids: ["HOUSE01", "OTHER"] }]], ["decommissioned asset", []],
+] as const) {
+  test(`existing House assignment stops before writes for ${reason}`, async (t) => {
+    mockReftab(t);
+    existingLiveAsset = true;
+    liveLoans = loans;
+    if (reason === "decommissioned asset") existingStatus = "Decommissioned";
+    await assert.rejects(service.addMissingReftabAsset(input, actor));
+    assert.deepEqual(writes, []);
+    assert.equal(audits[0].status, "FAILED");
+  });
+}
 
 test("a failed checkout requires review and does not claim a completed local assignment", async (t) => {
   mockReftab(t);

@@ -40,15 +40,15 @@ export async function addMissingReftabAsset(
   if (existingAssignment) throw new Error("This asset now exists in Reftab sync data. Refresh before retrying.");
 
   const note = houseDevice
-    ? `Asset created from NinjaOne device ${row.ninjaDevice.id}, logged in as ${row.ninjaOwnerRaw}, and loaned to ${recipient.email}.`
-    : `Asset created from NinjaOne device ${row.ninjaDevice.id} and assigned to ${recipient.employeeId}.`;
+    ? `NinjaOne device ${row.ninjaDevice.id} logged in as ${row.ninjaOwnerRaw}. Requested Reftab borrower: ${recipient.email}.`
+    : `Request to create an asset from NinjaOne device ${row.ninjaDevice.id} and assign it to ${recipient.employeeId}.`;
   try {
     const { result, auditId } = await runAuditedReftabChange({
       ...actor, action: "add-missing-asset",
       assetTag: row.assetTag, ninjaDeviceId: row.ninjaDevice.id,
       proposedOwnerEmployeeId: directoryOwner?.employeeId ?? recipient.email,
       proposedOwnerName: houseDevice ? `${recipient.displayName} (${recipient.email})` : recipient.displayName,
-      notes: [note, houseDevice ? "Category policy: Desktop" : input.categoryId ? `Selected category: ${input.categoryId}` : ""].filter(Boolean).join("\n"),
+      notes: [note, houseDevice ? "Category policy: Desktop for new assets." : input.categoryId ? `Selected category: ${input.categoryId}` : ""].filter(Boolean).join("\n"),
       evidenceJson: JSON.stringify({ ninjaOwnerRaw: row.ninjaOwnerRaw, recipientEmail: recipient.email }),
     }, () => createAndAssignReftabAsset({
       assetTag: row.assetTag, serial: row.serial, model: row.model, title: row.title,

@@ -467,8 +467,13 @@ The policies are:
 - Existing Reftab devices whose hostname ends in `-LT` (case insensitive):
   check in the old loan and check out to the active directory owner identified
   by NinjaOne. House takes priority for a House laptop.
-- Missing ordinary laptop assets, unresolved/inactive users and other ownership
-  discrepancies continue through manual review.
+- For a device missing from Reftab with **Owner not in directory** and **Offline over 1 year**,
+  queue an unassigned Reftab import with the **Decommissioned** status. Hostnames containing
+  `-LT` (including `-LTP` and `-LT5520`) select Laptop. Otherwise `PC` selects Desktop.
+  Matching is case-insensitive. Other hostnames stay in manual review. The worker uses
+  `REF_TAB_CREATE_ASSET_LAPTOP_CATEGORY_ID` or `REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID`
+  when configured, or looks up the corresponding category by name. NinjaOne removal
+  requires the existing visual confirmation.
 
 `/admin/automated-reconciliation`, available under **Automated Reconciliation**
 in the Inventory sidebar, shows eligible pending changes, the last external
@@ -478,7 +483,7 @@ full inventory coverage. Refresh status recalculates from the latest synced
 inventory; the scheduled command refreshes the sources before making changes.
 
 Audit entries retain the actor identity and show **Automation** for the reserved
-`system:house-reconciliation` / `system:laptop-reconciliation` actors, or
+`system:house-reconciliation`, `system:laptop-reconciliation`, and `system:offline-device-decommission` actors, or
 **Manual · signed-in user** with the person's name. Failed and incomplete writes
 remain visible. Unconfirmed prior writes are skipped, never automatically
 replayed: verify Reftab and resolve the pending/review audit before another

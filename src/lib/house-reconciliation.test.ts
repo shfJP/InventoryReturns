@@ -20,6 +20,7 @@ let checkoutFails: boolean;
 let jobs: RecordData[];
 let processNext: typeof import("./reconciliation-jobs").processNextReconciliationJob;
 let computerName: string;
+let lastContact: string | null;
 let expectedCheckoutLnid: number;
 let automation: typeof import("./house-reconciliation");
 let automaticOwners: typeof import("./automatic-owner-reconciliation");
@@ -33,6 +34,7 @@ before(async () => {
     ninjaOneDevice: { findMany: async () => [{
       id: "123", systemName: computerName, displayName: null, dnsName: null, netbiosName: null,
       nodeClass: "WINDOWS_WORKSTATION", likelyUser,
+      offline: true, lastContact,
       detailsJson: JSON.stringify({ lastLoggedOnUser: { userName: login, logonTime: daysAgo(10).toISOString() } }),
       loginObservations: [], loginHistoryStartedAt: daysAgo(11),
       loginHistoryCheckedAt: daysAgo(9),
@@ -95,6 +97,7 @@ after(() => { if (originalPrisma === undefined) delete globals.prisma; else glob
 beforeEach(() => {
   users = [isaac, house, it, alice];
   computerName = "SHRI-2SGT624-TC";
+  lastContact = null;
   expectedCheckoutLnid = 123;
   assignments = [{ assetTag: "0000000468", aid: "0000000468", title: "SHRI-2SGT624-TC", serial: null, assignedToEmployeeId: isaac.employeeId }];
   unresolved = []; audits = []; decisions = []; writes = [];
@@ -103,12 +106,38 @@ beforeEach(() => {
   jobs = [];
 });
 
+test("maintenance queues unresolved offline desktop and laptop decommissions once and outside manual review", async () => {
+  const { scopeReconciliation } = await import("./reconciliation-scope");
+  assignments = [];
+  login = likelyUser = "7HILLS\\former";
+  lastContact = "2001-01-01";
+  for (const [name, category] of [["ABCpc01", "Desktop"], ["Office-ltp42", "Laptop"], ["SH-PC-lT5520", "Laptop"]]) {
+    jobs = [];
+    computerName = name;
+    const snapshot = await reconciliation.getOwnerReconciliationResult();
+    assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 0);
+    assert.equal(scopeReconciliation(snapshot, true).summary.missingReftabCount, 1);
+    assert.equal((await automaticOwners.reconcileAutomaticOwners()).queued, 1);
+    assert.equal((await automaticOwners.reconcileAutomaticOwners()).skipped, 1);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].actorEmployeeId, "system:offline-device-decommission");
+    assert.equal(jobs[0].categoryId, category);
+    assert.equal(jobs[0].action, "decommission-missing-asset");
+  }
+  computerName = "SH-OTHER";
+  const snapshot = await reconciliation.getOwnerReconciliationResult();
+  assert.equal(scopeReconciliation(snapshot, false).summary.missingReftabCount, 1);
+});
+
 function mockReftab(t: TestContext) {
   t.mock.method(console, "info", () => {});
   t.mock.method(console, "error", () => {});
   t.mock.method(globalThis, "fetch", async (value: string, init?: RequestInit) => {
     const url = new URL(value);
     assert.equal(url.origin, "https://reftab.existing-house.test");
+    if (init?.method === "GET" && url.pathname === "/api/assets/0000000468") {
+      return Response.json({ aid: "0000000468", statusName: "In service" });
+    }
     if (init?.method === "GET" && url.pathname === "/api/loanees") {
       return Response.json([
         { lnid: 999, employeeId: it.employeeId, email: "wrong@example.test" },
@@ -136,6 +165,18 @@ function mockReftab(t: TestContext) {
     return checkoutFails ? Response.json({ error: "Checkout rejected" }, { status: 400 }) : Response.json({ lid: 790 });
   });
 }
+
+test("a failed House import follows the same asset into the synced owner mismatch list", async (t) => {
+  mockReftab(t);
+  jobs.push({ id: "saved-import", action: "add-missing-asset", status: "FAILED", attempts: 1,
+    assetTag: "0000000468", ninjaDeviceId: "123", recipientEmail: it.email, updatedAt: new Date(),
+    actorEmployeeId: "system:house-reconciliation", actorName: "House automation", actorEmail: null });
+  await processNext();
+  assert.equal(jobs[0].status, "SUCCEEDED", jobs[0].error);
+  assert.equal(audits[0].jobId, jobs[0].id);
+  assert.equal(JSON.parse(audits[0].resultJson).outcome, "transferred");
+  assert.deepEqual(writes.map(w => w.path), ["/api/loans/789", "/api/loans"]);
+});
 
 async function runOwners(houseOnly = false, afterSync = false) {
   const writesBefore = writes.length;
