@@ -12,7 +12,7 @@ export type ReportCompletion = {
   evidenceSource?: string;
 };
 
-const completionActions = new Set(["reassign-owner", "add-missing-asset", "decommission-missing-asset"]);
+const completionActions = new Set(["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"]);
 
 export const historicalOwnerChangeReason = "Approved and written to Reftab";
 

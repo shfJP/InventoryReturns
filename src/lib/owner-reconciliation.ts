@@ -71,6 +71,7 @@ export type OwnerReconciliationRow = {
 };
 
 export type MissingReftabAssetRow = {
+  lastKnownLogin?: string | null;
   id: string;
   assetTag: string;
   serial: string | null;
@@ -511,6 +512,10 @@ function missingOwnerStatus(ownerRaw: string | null, ninjaOwner: UserSummary | n
 
 function toMissingRow(device: NinjaOneDevice, identity: NinjaIdentity, ninjaOwner: UserSummary | null, ninjaOwnerRaw: string | null): MissingReftabAssetRow {
   return {
+    lastKnownLogin: firstString(parseDetailsJson(device), [
+      "lastLoggedOnUser.userName", "lastLoggedOnUser.username", "lastLoggedOnUser.email",
+      "lastLoggedOnUser.userPrincipalName", "lastLoggedInUser", "lastLoggedInUsername",
+    ]) ?? null,
     id: device.id,
     assetTag: identity.assetTag,
     serial: identity.serial,
@@ -532,7 +537,7 @@ export async function getOwnerReconciliationResult(
   options: { retryFailedDecommissionDeviceId?: string } = {},
 ): Promise<OwnerReconciliationResult> {
   const now = new Date();
-  const [assignments, devices, users, decommissions, unresolvedAssets, retiredCatalog] = await Promise.all([
+  const [assignments, devices, users, decommissions, unresolvedAssets, retiredCatalog, sharedImports] = await Promise.all([
     prisma.equipmentAssignment.findMany({
       orderBy: [{ assetTag: "asc" }, { assignedToEmployeeId: "asc" }],
       include: {
@@ -573,6 +578,9 @@ export async function getOwnerReconciliationResult(
       select: { id: true, assetTag: true, serial: true, model: true, catName: true, employeeId: true, employeeEmail: true, employeeName: true, updatedAt: true },
     }),
     prisma.appSetting.findUnique({ where: { key: REFTAB_DECOMMISSIONED_IDENTIFIERS }, select: { value: true } }),
+    // Unassigned assets never appear in the synced loan feed.
+    prisma.reconciliationJob.findMany({ where: { action: "import-shared-pc", status: "SUCCEEDED" },
+      select: { ninjaDeviceId: true, assetTag: true } }),
   ]);
   const reserved = decommissions
     // Only the saved failed decommission's execution path may recheck its
@@ -703,7 +711,9 @@ export async function getOwnerReconciliationResult(
   }
 
   const missingReftabRows: MissingReftabAssetRow[] = [];
+  const sharedByDevice = new Set(sharedImports.map(job => JSON.stringify([job.ninjaDeviceId, job.assetTag])));
   for (const { device, identity, ownerRaw } of ninjaIndex.devices) {
+    if (sharedByDevice.has(JSON.stringify([device.id, identity.assetTag]))) continue;
     if (matchedDeviceIds.has(device.id)) continue;
     if (hasReftabMatchForDevice(identity, equipmentIdentifiers, equipment)) continue;
 

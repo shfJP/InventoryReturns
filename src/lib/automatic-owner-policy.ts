@@ -47,3 +47,8 @@ export function automaticDecommissionCategory(row: MissingReftabAssetRow) {
   if (row.ownerStatus === "unresolved") return category;
   return category === "Laptop" && historicalBorrower(row) ? category : null;
 }
+
+export function canImportSharedPc(row: MissingReftabAssetRow) {
+  return row.ownerStatus === "unresolved" && !row.ninjaOwner && !isHouseNinjaLogin(row.ninjaOwnerRaw) &&
+    !automaticDecommissionCategory(row);
+}

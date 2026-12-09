@@ -13,7 +13,7 @@ type Job = {
   createdAt: string; completedAt: string | null; nextAttemptAt: string | null;
 };
 const actions: Record<string, string> = {
-  "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "decommission-missing-asset": "Create Decommissioned asset",
+  "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "import-shared-pc": "Import Shared PC", "decommission-missing-asset": "Create Decommissioned asset",
 };
 const noop = () => {};
 

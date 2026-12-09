@@ -11,6 +11,7 @@ const owner = { employeeId: "IT123", displayName: "IT Help", email: "ithelp@seve
 const actor = { actorEmployeeId: "REVIEWER", actorName: "Reviewer", actorEmail: "reviewer@example.test" };
 const input = { assetTag: "HOUSE01", ninjaDeviceId: "123", categoryId: "456" };
 let login: string | null;
+let lastLogin: string | undefined;
 let directoryOwner: typeof owner | null;
 let assignments: RecordData[];
 let unresolved: RecordData[];
@@ -32,7 +33,7 @@ before(async () => {
     ninjaOneDevice: { findMany: async () => [{
       id: "123", systemName: computerName, displayName: null, dnsName: null, netbiosName: null,
       nodeClass: "WINDOWS_WORKSTATION", likelyUser: login,
-      detailsJson: JSON.stringify({ serialNumber: "HOUSE01", model: "OptiPlex" }),
+      detailsJson: JSON.stringify({ serialNumber: "HOUSE01", model: "OptiPlex", lastLoggedOnUser: { userName: lastLogin } }),
       loginObservations: [],
     }] },
     user: {
@@ -49,6 +50,7 @@ before(async () => {
     },
     hardwareDecommission: { findMany: async () => [] },
     reconciliationJob: {
+      findMany: async ({ where }: { where: RecordData }) => jobs.filter(job => job.action === where.action && job.status === where.status),
       findFirst: async () => jobs.find((job) => ["QUEUED", "RUNNING", "FAILED", "REVIEW_REQUIRED", "BLOCKED"].includes(job.status)) ?? null,
       create: async ({ data }: { data: RecordData }) => {
         const job = { id: String(jobs.length), status: "QUEUED", attempts: 0, categoryId: null, ...data, updatedAt: new Date() };
@@ -78,7 +80,7 @@ before(async () => {
       upsert: async ({ create }: { create: RecordData }) => { unresolved.push(create); return create; },
     },
     reconciliationAudit: {
-      findFirst: async () => null,
+      findFirst: async () => audits.find(audit => ["PENDING", "REVIEW_REQUIRED"].includes(String(audit.status))) ?? null,
       create: async ({ data }: { data: RecordData }) => {
         if (auditFails) throw new Error("Audit unavailable");
         const entry = { ...data, id: `audit-${audits.length}` };
@@ -110,6 +112,7 @@ before(async () => {
 after(() => { if (originalPrisma === undefined) delete globals.prisma; else globals.prisma = originalPrisma; });
 beforeEach(() => {
   login = "7HILLS\\house";
+  lastLogin = undefined;
   directoryOwner = null;
   assignments = [];
   unresolved = [];
@@ -131,6 +134,8 @@ function mockReftab(t: TestContext, expectedLoaneeId = 123, categoryTimeouts = 0
     const url = new URL(value);
     assert.equal(url.origin, "https://reftab.house.test");
     if (init?.method === "GET" && url.pathname === "/api/assets/HOUSE01") {
+      const created = writes.find(write => write.path === "/api/assets");
+      if (created) return Response.json({ ...created.body, statusName: existingStatus });
       return existingLiveAsset ? Response.json({ aid: "HOUSE01", statusName: existingStatus }) : new Response(null, { status: 404 });
     }
     if (init?.method === "GET" && url.pathname === "/api/loans") {
@@ -347,4 +352,56 @@ test("does not write to Reftab when the audit cannot be saved", async (t) => {
   auditFails = true;
   await assert.rejects(service.addMissingReftabAsset(input, actor), /Audit unavailable/);
   assert.equal(writes.length, 0);
+});
+
+async function queueSharedPc() {
+  login = "unresolved";
+  lastLogin = "STETSONSTINGERS\\AKeane";
+  computerName = "LABCOMPUTER4";
+  const { enqueueReconciliation } = await import("./reconciliation-jobs");
+  return enqueueReconciliation({ ...input, action: "import-shared-pc" }, actor);
+}
+
+test("Shared PC queues an unassigned asset, records the NinjaOne login and clears the missing count", async (t) => {
+  mockReftab(t);
+  const job = await queueSharedPc();
+  existingStatus = "Unassigned";
+  assert.equal(job.recipientEmail, null);
+  assert.equal(writes.length, 0);
+  await processNext();
+  assert.equal(jobs[0].status, "SUCCEEDED", jobs[0].error);
+  assert.deepEqual(writes.map(write => write.path), ["/api/assets"]);
+  assert.match(String(writes[0].body.notes), /Shared or Non-User computer\nLast known NinjaOne user: STETSONSTINGERS\\AKeane/);
+  assert.equal(audits.at(-1)?.jobId, job.id);
+  assert.equal(audits.at(-1)?.actorEmployeeId, actor.actorEmployeeId);
+  assert.deepEqual(assignments, []);
+  assert.deepEqual(unresolved, []);
+  assert.equal((await reconciliation.getOwnerReconciliationResult()).summary.missingReftabCount, 0);
+});
+
+test("Shared PC holds an existing asset for review without changing it", async (t) => {
+  mockReftab(t);
+  await queueSharedPc();
+  existingLiveAsset = true;
+  await processNext();
+  assert.equal(jobs[0].status, "BLOCKED", jobs[0].error);
+  assert.deepEqual(writes, []);
+});
+
+test("Shared PC rechecks the owner policy before import", async (t) => {
+  mockReftab(t);
+  await queueSharedPc();
+  lastLogin = "7HILLS\\House";
+  await processNext();
+  assert.equal(jobs[0].status, "BLOCKED", jobs[0].error);
+  assert.deepEqual(writes, []);
+});
+
+test("Shared PC holds the job when the created asset has an active loan", async (t) => {
+  mockReftab(t);
+  await queueSharedPc();
+  liveLoans = [loan];
+  await processNext();
+  assert.equal(jobs[0].status, "REVIEW_REQUIRED", jobs[0].error);
+  assert.deepEqual(writes.map(write => write.path), ["/api/assets"]);
 });

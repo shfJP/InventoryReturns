@@ -12,7 +12,9 @@ import { decommissionEligibility } from "@/lib/decommission-policy";
 import { HardwareDecommissionPanel, type DecommissionCandidate } from "./hardware-decommission-panel";
 import { BatchDecommission } from "./batch-decommission";
 import { HOUSE_REFTAB_EMAIL, missingReftabRecipient } from "@/lib/missing-reftab-policy";
-import { HouseDeviceImport } from "./house-device-import";
+import { SelectedDeviceImport } from "./selected-device-import";
+import { canImportSharedPc } from "@/lib/automatic-owner-policy";
+import type { MissingReftabAssetRow } from "@/lib/owner-reconciliation";
 import { enqueueReconciliationAction as postJsonWithTimeout, readReconciliationResponse as readResponseJson } from "@/lib/reconciliation-request";
 import { runReconciliationBatch } from "@/lib/reconciliation-batch";
 
@@ -49,19 +51,6 @@ type OwnerReconciliationRow = {
   matchReason: string;
   confidence: number;
   ownerEvidence: OwnerLoginEvidence;
-};
-
-type MissingReftabAssetRow = {
-  id: string;
-  assetTag: string;
-  serial: string | null;
-  model: string | null;
-  title: string | null;
-  ninjaOwner: UserSummary | null;
-  ninjaOwnerRaw: string | null;
-  ownerStatus: "active" | "missing" | "unresolved" | "inactive";
-  ninjaDevice: OwnerReconciliationRow["ninjaDevice"];
-  identityReason: string;
 };
 
 type CategoryOption = {
@@ -138,7 +127,7 @@ export default function OwnerReconciliationPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [importOnly, setImportOnly] = useState(false);
+  const [missingFilter, setMissingFilter] = useState("all");
   const [summary, setSummary] = useState<ApiResponse["summary"] | null>(null);
   const [savedActions, setSavedActions] = useState<ApiResponse["savedActions"]>();
   const [missingReftabRows, setMissingReftabRows] = useState<MissingReftabAssetRow[]>([]);
@@ -293,7 +282,9 @@ export default function OwnerReconciliationPage() {
     return missingReftabRows.flatMap((row) => {
       const recipient = missingReftabRecipient(row);
       const canDecommission = decommissionEligibility(row.ninjaDevice).eligible;
-      if (importOnly && (!recipient || canDecommission)) return [];
+      const shared = canImportSharedPc(row);
+      if (missingFilter === "assigned" && (!recipient || canDecommission)) return [];
+      if (missingFilter === "shared" && !shared) return [];
       const matchesSearch = !normalized || [
         row.assetTag,
         row.serial,
@@ -307,12 +298,12 @@ export default function OwnerReconciliationPage() {
       ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(normalized));
-      return matchesSearch ? [{ ...row, recipient, canDecommission }] : [];
+      return matchesSearch ? [{ ...row, recipient, canDecommission, shared }] : [];
     });
-  }, [query, importOnly, missingReftabRows]);
+  }, [query, missingFilter, missingReftabRows]);
 
   const selectableMissingRows = filteredMissingRows.filter((row) =>
-    row.recipient || row.canDecommission);
+    row.recipient || row.canDecommission || row.shared);
   const selectedVisibleMissingRows = selectableMissingRows.filter((row) => selectedMissing.has(row.id));
   const busy = houseImportBusy || approvingId !== null;
   useEffect(() => {
@@ -412,7 +403,8 @@ export default function OwnerReconciliationPage() {
 
   async function submitMissing(row: MissingReftabAssetRow, categoryId?: string) {
     const recipient = missingReftabRecipient(row);
-    if (!recipient || houseImportBusy || !acquireAction()) return;
+    const shared = canImportSharedPc(row);
+    if ((!recipient && !shared) || houseImportBusy || !acquireAction()) return;
 
     setApprovingId(row.id);
     setProgress(`Saving decision for ${row.assetTag}.`);
@@ -421,16 +413,17 @@ export default function OwnerReconciliationPage() {
     setMessage(null);
     try {
       const { res, data } = await postJsonWithTimeout({
-        action: "add-missing-asset",
+        action: shared ? "import-shared-pc" : "add-missing-asset",
         assetTag: row.assetTag,
         ninjaDeviceId: row.ninjaDevice.id,
-        ownerEmail: recipient.email,
+        ownerEmail: recipient?.email,
         categoryId,
       });
       if (!res.ok) throw new Error(responseErrorMessage(data, "Failed to add Reftab asset"));
       missingAssetImported(row.ninjaDevice.id);
-      setMessage(`${row.assetTag}: decision saved. Track the assignment to ${recipient.email} in Actions & Audit.`);
-      reportResult(row.assetTag, `Queued creation and assignment to ${recipient.email}.`);
+      const detail = shared ? "Queued as an unassigned Shared PC." : `Queued creation and assignment to ${recipient?.email}.`;
+      setMessage(`${row.assetTag}: ${detail} Track progress in Actions & Audit.`);
+      reportResult(row.assetTag, detail);
       setCategoryModalRow(null);
       setSelectedCategoryId("");
     } catch (e) {
@@ -466,8 +459,9 @@ export default function OwnerReconciliationPage() {
   async function addMissing(row: MissingReftabAssetRow) {
     if (actionLock.current || blocked) return;
     const recipient = missingReftabRecipient(row);
-    if (!recipient) return;
-    const confirmed = window.confirm(`Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient.email}?`);
+    if (!recipient && !canImportSharedPc(row)) return;
+    const confirmed = window.confirm(recipient ? `Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient.email}?`
+      : `Queue ${row.assetTag} as an unassigned Shared PC? Asset Notes will record “Shared or Non-User computer” and the last known NinjaOne user (${row.lastKnownLogin ?? row.ninjaOwnerRaw}).`);
     if (!confirmed) return;
     await submitMissing(row);
   }
@@ -689,12 +683,18 @@ export default function OwnerReconciliationPage() {
             <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--muted)]">In NinjaOne, missing from Reftab</h2>
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={importOnly} disabled={blocked}
-                  onChange={(event) => setImportOnly(event.target.checked)} />
-                Queue import only
+                Show
+                <select value={missingFilter} disabled={blocked} onChange={(event) => setMissingFilter(event.target.value)}>
+                  <option value="all">All missing devices</option>
+                  <option value="assigned">Queue import only</option>
+                  <option value="shared">Shared PC</option>
+                </select>
               </label>
               <span className="text-sm text-[var(--muted)]">{filteredMissingRows.length} of {missingReftabRows.length} shown</span>
-              <HouseDeviceImport selectedMode rows={selectedVisibleMissingRows}
+              <SelectedDeviceImport rows={selectedVisibleMissingRows}
+                disabled={blocked} onImported={missingAssetImported} onAttempt={refreshAudit} onBusyChange={setHouseImportBusy}
+                acquire={acquireAction} release={releaseAction} onResult={reportResult} />
+              <SelectedDeviceImport shared rows={selectedVisibleMissingRows}
                 disabled={blocked} onImported={missingAssetImported} onAttempt={refreshAudit} onBusyChange={setHouseImportBusy}
                 acquire={acquireAction} release={releaseAction} onResult={reportResult} />
               <BatchDecommission rows={selectedVisibleMissingRows}
@@ -740,7 +740,7 @@ export default function OwnerReconciliationPage() {
             <tbody>
               {filteredMissingRows.map((row) => (
                 <tr key={row.id} className="border-b border-[var(--border)] transition hover:bg-[var(--table-header-bg)]/50">
-                  <td className="table-cell"><input type="checkbox" aria-label={`Select missing asset ${row.assetTag}`} checked={selectedMissing.has(row.id)} disabled={blocked || (!row.recipient && !row.canDecommission)} onChange={() => toggleSelection(row.id, true)} /></td>
+                  <td className="table-cell"><input type="checkbox" aria-label={`Select missing asset ${row.assetTag}`} checked={selectedMissing.has(row.id)} disabled={blocked || (!row.recipient && !row.canDecommission && !row.shared)} onChange={() => toggleSelection(row.id, true)} /></td>
                   <td className="table-cell">
                     <div className="font-medium text-[var(--text)]">{row.assetTag}</div>
                     <div className="text-xs text-[var(--muted)]">{row.title ?? row.model ?? "-"}</div>
@@ -771,11 +771,11 @@ export default function OwnerReconciliationPage() {
                     <button
                       type="button"
                       onClick={() => addMissing(row)}
-                      disabled={blocked || !row.recipient}
+                      disabled={blocked || (!row.recipient && !row.shared)}
                       className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                      title={row.recipient ? `Create and loan to ${row.recipient.email}` : ownerStatusLabel(row.ownerStatus)}
+                      title={row.shared ? "Create an unassigned Shared PC in Reftab" : row.recipient ? `Create and loan to ${row.recipient.email}` : ownerStatusLabel(row.ownerStatus)}
                     >
-                      {approvingId === row.id ? "Saving..." : "Queue import"}
+                      {approvingId === row.id ? "Saving..." : row.shared ? "Shared PC" : "Queue import"}
                     </button>
                     {row.canDecommission && <button type="button"
                       disabled={blocked} onClick={() => setDecommissionCandidate(row)}
@@ -790,7 +790,7 @@ export default function OwnerReconciliationPage() {
           </table>
         </div>
         {filteredMissingRows.length === 0 && (
-          <p className="py-12 text-center text-[var(--muted)]">{importOnly ? "No devices match the Queue import only filter." : "No NinjaOne-only equipment found."}</p>
+          <p className="py-12 text-center text-[var(--muted)]">No NinjaOne-only equipment matches the current filters.</p>
         )}
       </section>
 

@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   }
   try {
     // Recompute across all pages, retaining completion history for retired devices.
-    const [result, audits, decisions, reftab, ninja, decommissionJobs] = await Promise.all([
+    const [result, audits, decisions, reftab, ninja, reservedJobs] = await Promise.all([
       getOwnerReconciliationResult(),
       prisma.reconciliationAudit.findMany({
         select: { assetTag: true, ninjaDeviceId: true, action: true, status: true, completedAt: true, actorName: true, decisionId: true },
@@ -31,12 +31,15 @@ export async function GET(req: NextRequest) {
       prisma.equipmentAssignment.aggregate({ _max: { lastSyncedAt: true } }),
       prisma.ninjaOneDevice.aggregate({ _max: { lastSyncedAt: true } }),
       prisma.reconciliationJob.findMany({
-        where: { action: "decommission-missing-asset", status: { in: [...outstandingJobStatuses, "SUCCEEDED"] } },
+        where: { OR: [
+          { action: "decommission-missing-asset", status: { in: [...outstandingJobStatuses, "SUCCEEDED"] } },
+          { action: "import-shared-pc", status: { in: outstandingJobStatuses } },
+        ] },
         select: { ninjaDeviceId: true, assetTag: true },
       }),
     ]);
     const { reportItems } = excludeReservedReconciliation(result,
-      new Set(decommissionJobs.map((job) => job.ninjaDeviceId)), new Set(decommissionJobs.map((job) => job.assetTag)));
+      new Set(reservedJobs.map((job) => job.ninjaDeviceId)), new Set(reservedJobs.map((job) => job.assetTag)));
     const generatedAt = new Date();
     const buffer = await buildReconciliationWorkbook({
       items: reportItems, audits: mergeReconciliationCompletions(audits, decisions), generatedAt,

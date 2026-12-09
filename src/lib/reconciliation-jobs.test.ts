@@ -33,6 +33,7 @@ const db = {
     create: async ({data}: {data: Record<string, unknown>}) => { auditRecords.push(data); return {id: "audit-1", ...data}; },
   },
   reconciliationJob: {
+    findMany: async () => [],
     findUniqueOrThrow: async () => active,
     findFirst: async ({ where }: { where: { status?: unknown; OR?: unknown } }) => {
       if (!where.status && where.OR) { readyQuery = where; return queued; }

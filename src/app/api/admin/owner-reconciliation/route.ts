@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const approveSchema = z.object({
-  action: z.enum(["reassign-owner", "add-missing-asset", "decommission-missing-asset", "record-decision"]).default("reassign-owner"),
+  action: z.enum(["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset", "record-decision"]).default("reassign-owner"),
   assetTag: z.string().min(1),
   ninjaDeviceId: z.string().min(1),
   serial: z.string().nullable().optional(),
@@ -53,7 +53,10 @@ export async function GET(req: NextRequest) {
       // still requires both keys to acknowledge a particular submission.
       const identity = [{ assetTag }, { ninjaDeviceId }];
       const job = await prisma.reconciliationJob.findFirst({
-        where: { OR: identity, AND: { OR: [{ status: { in: outstandingJobStatuses } }, completedDecommissionJob] } },
+        where: { OR: identity, AND: { OR: [
+          { status: { in: outstandingJobStatuses } }, completedDecommissionJob,
+          { action: "import-shared-pc", status: "SUCCEEDED", assetTag, ninjaDeviceId },
+        ] } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, assetTag: true, ninjaDeviceId: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },
       });

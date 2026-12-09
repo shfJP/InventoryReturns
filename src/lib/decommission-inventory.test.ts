@@ -12,6 +12,7 @@ test("synced retirements drop out of review and export totals, including unassig
     id, systemName: `device-${id}`, detailsJson: JSON.stringify({ serialNumber }), loginObservations: [],
   });
   globals.prisma = {
+    reconciliationJob: { findMany: async () => [] },
     appSetting: {
       upsert: async ({ where, update }: { where: { key: string }; update: { value: string } }) => {
         assert.equal(where.key, REFTAB_DECOMMISSIONED_IDENTIFIERS);

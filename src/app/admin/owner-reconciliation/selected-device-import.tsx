@@ -2,14 +2,15 @@
 
 import { useRef, useState } from "react";
 import type { MissingReftabAssetRow } from "@/lib/owner-reconciliation";
-import { HOUSE_NINJA_LOGIN, HOUSE_REFTAB_EMAIL, isHouseNinjaLogin, missingReftabRecipient } from "@/lib/missing-reftab-policy";
+import { missingReftabRecipient } from "@/lib/missing-reftab-policy";
+import { canImportSharedPc } from "@/lib/automatic-owner-policy";
 import { enqueueReconciliationAction } from "@/lib/reconciliation-request";
 import { runReconciliationBatch } from "@/lib/reconciliation-batch";
 
 type Category = { categoryId: string; name: string };
 
-export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBusyChange, selectedMode = false, acquire, release, onResult }: {
-  selectedMode?: boolean;
+export function SelectedDeviceImport({ rows, disabled, onImported, onAttempt, onBusyChange, shared = false, acquire, release, onResult }: {
+  shared?: boolean;
   acquire: () => boolean;
   release: () => void;
   onResult: (assetTag: string, detail: string, failed?: boolean) => void;
@@ -19,9 +20,9 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
   onAttempt: () => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const eligibleRows = rows.filter((row) => selectedMode ? Boolean(missingReftabRecipient(row)) : isHouseNinjaLogin(row.ninjaOwnerRaw));
+  const eligibleRows = rows.filter((row) => shared ? canImportSharedPc(row) : Boolean(missingReftabRecipient(row)));
   const started = useRef(false);
-  const dialogId = selectedMode ? "selected-import" : "house-import";
+  const dialogId = shared ? "shared-pc-import" : "selected-import";
   const [savedTargets, setTargets] = useState<MissingReftabAssetRow[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryId, setCategoryId] = useState("");
@@ -67,14 +68,14 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
     try {
       const outcome = await runReconciliationBatch(targets, async (row) => {
         const { res, data } = await enqueueReconciliationAction({
-          action: "add-missing-asset", assetTag: row.assetTag,
-          ninjaDeviceId: row.ninjaDevice.id, ownerEmail: missingReftabRecipient(row)?.email, categoryId: categoryId || undefined,
+          action: shared ? "import-shared-pc" : "add-missing-asset", assetTag: row.assetTag,
+          ninjaDeviceId: row.ninjaDevice.id, ownerEmail: shared ? undefined : missingReftabRecipient(row)?.email, categoryId: categoryId || undefined,
         });
         if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not queue the import.");
       }, (row) => {
         setAdded((value) => value + 1);
         onImported(row.ninjaDevice.id);
-        onResult(row.assetTag, `Decision saved: create and assign to ${missingReftabRecipient(row)?.email}.`);
+        onResult(row.assetTag, shared ? "Queued as an unassigned Shared PC." : `Decision saved: create and assign to ${missingReftabRecipient(row)?.email}.`);
       }, (row, cause) => {
         const detail = cause instanceof Error ? cause.message : "Import failed.";
         setError(`Stopped at ${row.assetTag}: ${detail} Check audit history and Reftab before retrying. Remaining devices were not processed.`);
@@ -103,22 +104,22 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
       <button type="button" onClick={() => void open()}
         disabled={disabled || running || eligibleRows.length === 0}
         className="btn-secondary whitespace-nowrap disabled:opacity-50">
-        {selectedMode ? "Add selected to Reftab" : "Add all house devices"} ({eligibleRows.length})
+        {shared ? "Shared PC" : "Add selected to Reftab"} ({eligibleRows.length})
       </button>
       {targets && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div role="dialog" aria-modal="true" aria-labelledby={`${dialogId}-title`}
             className="w-full max-w-xl rounded-lg bg-white shadow-xl">
             <div className="border-b border-[var(--border)] px-5 py-4">
-              <h2 id={`${dialogId}-title`} className="text-lg font-semibold text-[var(--text)]">{selectedMode ? "Add selected devices to Reftab" : "Add house devices to Reftab"}</h2>
+              <h2 id={`${dialogId}-title`} className="text-lg font-semibold text-[var(--text)]">{shared ? "Import shared PCs" : "Add selected devices to Reftab"}</h2>
               <p className="mt-2 text-sm text-[var(--text-secondary)]">
-                {selectedMode ? `Create ${targets.length} selected missing devices and loan each to its listed recipient.` : `Create all ${targets.length} missing devices logged in as ${HOUSE_NINJA_LOGIN} and loan them to ${HOUSE_REFTAB_EMAIL}. This includes matches outside the current search.`}
+                {shared ? "Create unassigned Reftab assets. Asset Notes will include “Shared or Non-User computer” and the last known NinjaOne user." : `Create ${targets.length} selected missing devices and loan each to its listed recipient.`}
               </p>
             </div>
             <div className="space-y-4 px-5 py-4">
               <div className="max-h-48 overflow-y-auto rounded border border-[var(--border)] p-3 text-sm">
                 {targets.map((row) => (
-                  <div key={row.id}>{row.assetTag} · {row.title ?? row.ninjaDevice.systemName ?? row.ninjaDevice.id} · {missingReftabRecipient(row)?.email}</div>
+                  <div key={row.id}>{row.assetTag} · {row.title ?? row.ninjaDevice.systemName ?? row.ninjaDevice.id} · {shared ? row.lastKnownLogin ?? row.ninjaOwnerRaw : missingReftabRecipient(row)?.email}</div>
                 ))}
               </div>
               <div>
@@ -134,7 +135,7 @@ export function HouseDeviceImport({ rows, disabled, onImported, onAttempt, onBus
                 </p>
               </div>
               {attempted && <p role="status" className="text-sm text-[var(--text)]">
-                {added} of {targets.length} decisions saved. Creating and assigning assets continues in the background.{running ? " Keep this page open while the remaining decisions are saved." : " Track results in Actions & Audit."}
+                {added} of {targets.length} decisions saved. The worker processes imports in the background.{running ? " Keep this page open while the remaining decisions are saved." : " Track results in Actions & Audit."}
               </p>}
               {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
             </div>

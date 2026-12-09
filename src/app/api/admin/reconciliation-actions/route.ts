@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
       if (!(action === "retry" ? ["FAILED"] : ["FAILED", "BLOCKED"]).includes(job.status)) {
         throw new Error("This action cannot be changed in its current state. Uncertain writes must be verified first.");
       }
-      if (action === "retry" && job.action !== "decommission-missing-asset" && !job.recipientEmail) {
+      if (action === "retry" && !["decommission-missing-asset", "import-shared-pc"].includes(job.action) && !job.recipientEmail) {
         throw new Error("This historical action has no saved recipient. Return it to review and approve the current recipient.");
       }
       const changed = await tx.reconciliationJob.updateMany({ where: { id, status: job.status, updatedAt: job.updatedAt },

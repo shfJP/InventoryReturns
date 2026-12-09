@@ -82,7 +82,7 @@ const auditModel = {
 before(async () => {
   const models = {
     hardwareDecommission: workflowModel, reconciliationAudit: auditModel,
-    reconciliationJob: { findUniqueOrThrow: async ({ where }: { where: Fields }) => {
+    reconciliationJob: { findMany: async () => [], findUniqueOrThrow: async ({ where }: { where: Fields }) => {
       assert.equal(where.id, "queued");
       return { recipientEmail: directoryOwner.email };
     } },
