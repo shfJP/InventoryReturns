@@ -506,17 +506,12 @@ export default function OwnerReconciliationPage() {
         </div>
       </div>
 
-      <a href="/admin/reconciliation-actions" className="btn-secondary">View saved decisions in Actions &amp; Audit</a>
-      {Boolean(savedActions?.outstanding) && <div role="status" className="rounded-lg border border-[var(--border)] bg-white p-4 text-sm">
-        <a href="/admin/reconciliation-actions" className="font-semibold underline">{savedActions!.outstanding} saved action(s) in Actions &amp; Audit</a>
-        <p>{savedActions!.retrying} awaiting retry after a failed attempt · {savedActions!.held} awaiting verification or approval review.
-          {" "}Saved actions are excluded from Ownership Review and its counts. Their decisions remain saved until completion or an explicit return to review.</p>
-        {savedActions?.matched && <details className="mt-2">
-          <summary className="cursor-pointer">{savedActions.matched.mismatches.length + savedActions.matched.missing.length} items from this inventory comparison already have a queued action</summary>
-          <p>Owner mismatches ({savedActions.matched.mismatches.length}): {savedActions.matched.mismatches.join(", ") || "None"}</p>
-          <p>Missing from Reftab ({savedActions.matched.missing.length}): {savedActions.matched.missing.join(", ") || "None"}</p>
-        </details>}
-      </div>}
+      <div className="text-sm">
+        <Link href="/admin/reconciliation-actions" className="text-[var(--accent)] underline">View saved decisions in Actions &amp; Audit</Link>
+        {savedActions && (savedActions.matched.mismatches.length + savedActions.matched.missing.length > 0) && (
+          <p>{savedActions.matched.mismatches.length + savedActions.matched.missing.length} items excluded from manual review because they already have a saved action.</p>
+        )}
+      </div>
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">{error}</div>}
       {message && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-emerald-800">{message}</div>}
       {(progress || results.length > 0) && (

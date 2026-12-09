@@ -25,7 +25,7 @@ export class DecommissionEligibilityChanged extends Error {}
 export function decommissionCategory(device: ComputerNames) {
   const name = hostname(device);
   if (name.includes("-lt")) return "Laptop";
-  if (name.includes("pc")) return "Desktop";
+  if (name.includes("pc") || name.includes("-dt")) return "Desktop";
   return null;
 }
 

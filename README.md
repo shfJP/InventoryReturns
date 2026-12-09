@@ -469,7 +469,7 @@ The policies are:
   by NinjaOne. House takes priority for a House laptop.
 - For a device missing from Reftab with **Owner not in directory** and **Offline over 1 year**,
   queue an unassigned Reftab import with the **Decommissioned** status. Hostnames containing
-  `-LT` (including `-LTP` and `-LT5520`) select Laptop. Otherwise `PC` selects Desktop.
+  `-LT` (including `-LTP` and `-LT5520`) select Laptop. Otherwise, hostnames containing `PC` or `-DT` select Desktop.
   Matching is case-insensitive. Other hostnames stay in manual review. The worker uses
   `REF_TAB_CREATE_ASSET_LAPTOP_CATEGORY_ID` or `REF_TAB_CREATE_ASSET_DESKTOP_CATEGORY_ID`
   when configured, or looks up the corresponding category by name. NinjaOne removal

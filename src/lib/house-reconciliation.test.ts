@@ -111,7 +111,13 @@ test("maintenance queues unresolved offline desktop and laptop decommissions onc
   assignments = [];
   login = likelyUser = "7HILLS\\former";
   lastContact = "2001-01-01";
-  for (const [name, category] of [["ABCpc01", "Desktop"], ["Office-ltp42", "Laptop"], ["SH-PC-lT5520", "Laptop"]]) {
+  for (const [name, category] of [
+    ["ABCpc01", "Desktop"],
+    ["Office-Dt42", "Desktop"],
+    ["Office-ltp42", "Laptop"],
+    ["SH-PC-lT5520", "Laptop"],
+    ["SH-DT-LT", "Laptop"],
+  ]) {
     jobs = [];
     computerName = name;
     const snapshot = await reconciliation.getOwnerReconciliationResult();
