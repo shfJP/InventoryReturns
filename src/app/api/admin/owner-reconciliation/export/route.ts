@@ -1,3 +1,4 @@
+import { unassignedImportActions } from "@/lib/missing-reftab-policy";
 import { NextRequest, NextResponse } from "next/server";
 import { getAccessProfile } from "@/lib/access-control";
 import { prisma } from "@/lib/db";
@@ -33,7 +34,7 @@ export async function GET(req: NextRequest) {
       prisma.reconciliationJob.findMany({
         where: { OR: [
           { action: "decommission-missing-asset", status: { in: [...outstandingJobStatuses, "SUCCEEDED"] } },
-          { action: "import-shared-pc", status: { in: outstandingJobStatuses } },
+          { action: { in: [...unassignedImportActions] }, status: { in: outstandingJobStatuses } },
         ] },
         select: { ninjaDeviceId: true, assetTag: true },
       }),

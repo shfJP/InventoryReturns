@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { missingReftabRecipient } from "@/lib/missing-reftab-policy";
+import { missingReftabRecipient, unassignedImportActions } from "@/lib/missing-reftab-policy";
 import { fetchReftabCategories } from "@/lib/ref-tab";
 import { getCachedOwnerReconciliationResult, getSavedReviewRow } from "@/lib/owner-reconciliation-cache";
 import { assertReviewAvailable, completedDecommissionJob, deferHours, hidesReviewedItem, lockReviewItem, markReviewChanged, reservedJobsSince, ReviewConflict, reviewRevision } from "@/lib/ownership-review";
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const approveSchema = z.object({
-  action: z.enum(["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset", "record-decision"]).default("reassign-owner"),
+  action: z.enum(["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset", "record-decision"]).default("reassign-owner"),
   assetTag: z.string().min(1),
   ninjaDeviceId: z.string().min(1),
   serial: z.string().nullable().optional(),
@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
       const job = await prisma.reconciliationJob.findFirst({
         where: { OR: identity, AND: { OR: [
           { status: { in: outstandingJobStatuses } }, completedDecommissionJob,
-          { action: "import-shared-pc", status: "SUCCEEDED", assetTag, ninjaDeviceId },
+          { action: { in: [...unassignedImportActions] }, status: "SUCCEEDED", assetTag, ninjaDeviceId },
         ] } },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: { id: true, assetTag: true, ninjaDeviceId: true, status: true, action: true, error: true, recipientEmail: true, categoryId: true },

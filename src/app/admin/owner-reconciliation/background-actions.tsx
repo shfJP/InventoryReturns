@@ -38,7 +38,7 @@ export function BackgroundActions() {
     {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
     <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto text-sm">
       {jobs.map((job) => <li key={job.id}>
-        <strong>{job.assetTag}</strong> · {job.action === "import-shared-pc" ? "Shared PC" : job.action === "add-missing-asset" ? "Create and assign asset" : "Change owner"} · {labels[job.status] ?? job.status}
+        <strong>{job.assetTag}</strong> · {job.action === "import-unassigned" ? "Import Unassigned" : job.action === "import-shared-pc" ? "Shared PC" : job.action === "add-missing-asset" ? "Create and assign asset" : "Change owner"} · {labels[job.status] ?? job.status}
         {job.error && <p className="text-red-700">{job.error}</p>}
         <p className="text-xs text-[var(--muted)]">Action reference: {job.id}</p>
       </li>)}

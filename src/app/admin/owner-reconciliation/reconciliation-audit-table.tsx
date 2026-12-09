@@ -12,7 +12,7 @@ type AuditEntry = Omit<ReconciliationAudit, "createdAt" | "completedAt"> & {
   savedJob?: { status: string; nextAttemptAt: string | null };
 };
 const actions: Record<string, string> = {
-  "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "import-shared-pc": "Import Shared PC", "record-decision": "Review decision",
+  "reassign-owner": "Change owner", "add-missing-asset": "Create and assign asset", "import-shared-pc": "Import Shared PC", "import-unassigned": "Import Unassigned", "record-decision": "Review decision",
   "decommission-missing-asset": "Create Decommissioned asset", "verify-decommission": "Verify Reftab decommission",
   "confirm-decommission-keep": "Confirm / keep in NinjaOne", "decommission-ninja-device": "Decommission in NinjaOne",
   "verify-ninja-decommission": "Verify NinjaOne decommission",

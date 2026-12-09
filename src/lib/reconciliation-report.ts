@@ -1,3 +1,4 @@
+import { unassignedImportActions } from "./missing-reftab-policy";
 import ExcelJS from "exceljs";
 import type { ReconciliationReportItem } from "./owner-reconciliation";
 
@@ -12,7 +13,7 @@ export type ReportCompletion = {
   evidenceSource?: string;
 };
 
-const completionActions = new Set(["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"]);
+const completionActions = new Set(["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset"]);
 
 export const historicalOwnerChangeReason = "Approved and written to Reftab";
 

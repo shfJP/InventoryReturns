@@ -1,7 +1,8 @@
 import { lockReviewItem, markReviewChanged } from "./ownership-review";
 import { prisma } from "./db";
+import { isUnassignedImport, unassignedImportActions } from "./missing-reftab-policy";
 
-const externalActions = ["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"];
+const externalActions = ["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset"];
 
 export function recordedRecipient(evidenceJson: string | null, proposedOwnerEmployeeId: string | null) {
   try {
@@ -47,7 +48,7 @@ export async function restoreHistoricalReconciliationJobs() {
         const decommission = audit.action === "decommission-missing-asset"
           ? await tx.hardwareDecommission.findUnique({ where: { ninjaDeviceId: audit.ninjaDeviceId } }) : null;
         const uncertain = audit.status !== "FAILED";
-        const incomplete = audit.action === "decommission-missing-asset" ? !decommission?.categoryId : audit.action !== "import-shared-pc" && !recipientEmail;
+        const incomplete = audit.action === "decommission-missing-asset" ? !decommission?.categoryId : !isUnassignedImport(audit.action) && !recipientEmail;
         const status = uncertain ? "REVIEW_REQUIRED" : incomplete ? "BLOCKED" : "FAILED";
         const job = await tx.reconciliationJob.create({ data: {
           action: audit.action, assetTag: audit.assetTag, ninjaDeviceId: audit.ninjaDeviceId,

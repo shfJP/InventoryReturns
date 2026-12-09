@@ -1,5 +1,11 @@
 export const HOUSE_NINJA_LOGIN = "7HILLS\\house";
 export const HOUSE_REFTAB_EMAIL = "ithelp@sevenhills.org";
+export const unassignedImportActions = ["import-shared-pc", "import-unassigned"] as const;
+export type UnassignedImportAction = typeof unassignedImportActions[number];
+export function isUnassignedImport(action: string): action is UnassignedImportAction {
+  return unassignedImportActions.some(value => value === action);
+}
+export const inactiveOwnerImportNote = "This is an active computer that doesn't have a new assignment.";
 
 type MissingAssetOwner = {
   ninjaOwnerRaw: string | null;

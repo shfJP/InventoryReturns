@@ -50,7 +50,8 @@ before(async () => {
     },
     hardwareDecommission: { findMany: async () => [] },
     reconciliationJob: {
-      findMany: async ({ where }: { where: RecordData }) => jobs.filter(job => job.action === where.action && job.status === where.status),
+      findMany: async ({ where }: { where: { action: { in: string[] }; status: string } }) =>
+        jobs.filter(job => where.action.in.includes(job.action) && job.status === where.status),
       findFirst: async () => jobs.find((job) => ["QUEUED", "RUNNING", "FAILED", "REVIEW_REQUIRED", "BLOCKED"].includes(job.status)) ?? null,
       create: async ({ data }: { data: RecordData }) => {
         const job = { id: String(jobs.length), status: "QUEUED", attempts: 0, categoryId: null, ...data, updatedAt: new Date() };
@@ -383,6 +384,39 @@ test("Shared PC holds an existing asset for review without changing it", async (
   mockReftab(t);
   await queueSharedPc();
   existingLiveAsset = true;
+  await processNext();
+  assert.equal(jobs[0].status, "BLOCKED", jobs[0].error);
+  assert.deepEqual(writes, []);
+});
+
+async function queueInactiveOwnerImport() {
+  login = "7HILLS\\employee";
+  directoryOwner = { ...owner, employeeId: "EMP456", displayName: "Employee", email: "employee@sevenhills.org", isActive: false };
+  const { enqueueReconciliation } = await import("./reconciliation-jobs");
+  return enqueueReconciliation({ ...input, action: "import-unassigned" }, actor);
+}
+
+test("Import Unassigned queues an inactive owner's device and verifies the Reftab asset without a checkout", async (t) => {
+  mockReftab(t);
+  existingStatus = "Unassigned";
+  const job = await queueInactiveOwnerImport();
+  assert.equal(job.recipientEmail, null);
+  assert.equal(writes.length, 0);
+  await processNext();
+  assert.equal(jobs[0].status, "SUCCEEDED", jobs[0].error);
+  assert.deepEqual(writes.map(write => write.path), ["/api/assets"]);
+  assert.equal(String(writes[0].body.notes).split("\n")[0], "This is an active computer that doesn't have a new assignment.");
+  assert.equal(audits.at(-1)?.action, "import-unassigned");
+  assert.equal(audits.at(-1)?.jobId, job.id);
+  assert.equal(audits.at(-1)?.actorEmployeeId, actor.actorEmployeeId);
+  assert.deepEqual(assignments, []);
+  assert.equal((await reconciliation.getOwnerReconciliationResult()).summary.missingReftabCount, 0);
+});
+
+test("Import Unassigned makes no Reftab writes if the directory owner becomes active before processing", async (t) => {
+  mockReftab(t);
+  await queueInactiveOwnerImport();
+  directoryOwner!.isActive = true;
   await processNext();
   assert.equal(jobs[0].status, "BLOCKED", jobs[0].error);
   assert.deepEqual(writes, []);

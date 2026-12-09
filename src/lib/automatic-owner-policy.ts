@@ -1,6 +1,6 @@
 import type { MissingReftabAssetRow } from "./owner-reconciliation";
 import { decommissionEligibility } from "./decommission-policy";
-import { isHouseNinjaLogin } from "./missing-reftab-policy";
+import { isHouseNinjaLogin, type UnassignedImportAction } from "./missing-reftab-policy";
 
 type ComputerNames = {
   displayName?: string | null;
@@ -51,4 +51,10 @@ export function automaticDecommissionCategory(row: MissingReftabAssetRow) {
 export function canImportSharedPc(row: MissingReftabAssetRow) {
   return (row.ownerStatus === "active" || row.ownerStatus === "unresolved") &&
     !isHouseNinjaLogin(row.ninjaOwnerRaw) && !isHouseNinjaLogin(row.lastKnownLogin) && !automaticDecommissionCategory(row);
+}
+
+export function canImportUnassigned(row: MissingReftabAssetRow, action: UnassignedImportAction) {
+  if (action === "import-shared-pc") return canImportSharedPc(row);
+  return row.ownerStatus === "inactive" && !isHouseNinjaLogin(row.ninjaOwnerRaw) &&
+    !isHouseNinjaLogin(row.lastKnownLogin) && !decommissionEligibility(row.ninjaDevice).eligible;
 }

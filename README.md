@@ -367,6 +367,13 @@ audit history before retrying a failed or timed-out device. IT Help can be an
 existing Reftab loanee without an active employee directory account; these
 assignments use the same unmatched-assignee records as the normal Reftab sync.
 
+In **Ownership Review → In NinjaOne, missing from Reftab**, use **Import Unassigned**
+when a computer is still in use but its directory owner is inactive. Saving the
+decision removes the row from manual review. The worker creates the asset without
+a loan and records “This is an active computer that doesn't have a new assignment.”
+in Reftab Asset Notes. Follow the result in **Actions & Audit**. House devices and
+devices confirmed offline for at least six months keep their existing workflows.
+
 ## Decommission inactive hardware
 
 On **Admin → Owner Reconciliation**, devices missing from Reftab and confirmed

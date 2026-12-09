@@ -11,9 +11,9 @@ import { OwnerEvidence } from "./owner-evidence";
 import { decommissionEligibility } from "@/lib/decommission-policy";
 import { HardwareDecommissionPanel, type DecommissionCandidate } from "./hardware-decommission-panel";
 import { BatchDecommission } from "./batch-decommission";
-import { HOUSE_REFTAB_EMAIL, missingReftabRecipient } from "@/lib/missing-reftab-policy";
+import { HOUSE_REFTAB_EMAIL, inactiveOwnerImportNote, isUnassignedImport, missingReftabRecipient, type UnassignedImportAction } from "@/lib/missing-reftab-policy";
 import { SelectedDeviceImport } from "./selected-device-import";
-import { canImportSharedPc } from "@/lib/automatic-owner-policy";
+import { canImportSharedPc, canImportUnassigned } from "@/lib/automatic-owner-policy";
 import type { MissingReftabAssetRow } from "@/lib/owner-reconciliation";
 import { enqueueReconciliationAction as postJsonWithTimeout, readReconciliationResponse as readResponseJson } from "@/lib/reconciliation-request";
 import { runReconciliationBatch } from "@/lib/reconciliation-batch";
@@ -26,7 +26,7 @@ type UserSummary = {
   isActive: boolean;
 };
 
-type ImportAction = "add-missing-asset" | "import-shared-pc";
+type ImportAction = "add-missing-asset" | UnassignedImportAction;
 
 type OwnerReconciliationRow = {
   id: string;
@@ -406,8 +406,8 @@ export default function OwnerReconciliationPage() {
 
   async function submitMissing(row: MissingReftabAssetRow, action: ImportAction, categoryId?: string) {
     const recipient = missingReftabRecipient(row);
-    const shared = action === "import-shared-pc";
-    if ((shared ? !canImportSharedPc(row) : !recipient) || houseImportBusy || !acquireAction()) return;
+    const unassigned = isUnassignedImport(action);
+    if ((unassigned ? !canImportUnassigned(row, action) : !recipient) || houseImportBusy || !acquireAction()) return;
 
     setApprovingId(row.id);
     setProgress(`Saving decision for ${row.assetTag}.`);
@@ -419,12 +419,13 @@ export default function OwnerReconciliationPage() {
         action,
         assetTag: row.assetTag,
         ninjaDeviceId: row.ninjaDevice.id,
-        ownerEmail: shared ? undefined : recipient?.email,
+        ownerEmail: unassigned ? undefined : recipient?.email,
         categoryId,
       });
       if (!res.ok) throw new Error(responseErrorMessage(data, "Failed to add Reftab asset"));
       missingAssetImported(row.ninjaDevice.id);
-      const detail = shared ? "Queued as an unassigned Shared PC." : `Queued creation and assignment to ${recipient?.email}.`;
+      const detail = action === "import-unassigned" ? "Queued for unassigned import."
+        : action === "import-shared-pc" ? "Queued as an unassigned Shared PC." : `Queued creation and assignment to ${recipient?.email}.`;
       setMessage(`${row.assetTag}: ${detail} Track progress in Actions & Audit.`);
       reportResult(row.assetTag, detail);
       setCategoryImport(null);
@@ -462,7 +463,9 @@ export default function OwnerReconciliationPage() {
   async function addMissing(row: MissingReftabAssetRow, action: ImportAction) {
     if (actionLock.current || blocked) return;
     const recipient = missingReftabRecipient(row);
-    const confirmed = window.confirm(action === "import-shared-pc"
+    const confirmed = window.confirm(action === "import-unassigned"
+      ? `Queue ${row.assetTag} for import without a loan? Asset Notes will include “${inactiveOwnerImportNote}”`
+      : action === "import-shared-pc"
       ? `Queue ${row.assetTag} as an unassigned Shared PC? Asset Notes will record “Shared or Non-User computer” and the last known NinjaOne user (${row.lastKnownLogin ?? row.ninjaOwnerRaw}).`
       : `Queue ${row.assetTag} for creation in Reftab and assignment to ${recipient?.email}?`);
     if (!confirmed) return;
@@ -783,6 +786,8 @@ export default function OwnerReconciliationPage() {
                     {row.shared && <button type="button" className="btn-secondary" disabled={blocked}
                       title="Create an unassigned Shared PC in Reftab"
                       onClick={() => addMissing(row, "import-shared-pc")}>Shared PC</button>}
+                    {canImportUnassigned(row, "import-unassigned") && <button type="button" className="btn-secondary" disabled={blocked}
+                      onClick={() => addMissing(row, "import-unassigned")}>Import Unassigned</button>}
                     {row.canDecommission && <button type="button"
                       disabled={blocked} onClick={() => setDecommissionCandidate(row)}
                       className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50">
@@ -860,7 +865,7 @@ export default function OwnerReconciliationPage() {
                 disabled={categoryLoading || !selectedCategoryId || approvingId === categoryModalRow.id}
                 className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
-                {approvingId === categoryModalRow.id ? "Saving..." : categoryImport?.action === "import-shared-pc" ? "Queue Shared PC" : "Queue import"}
+                {approvingId === categoryModalRow.id ? "Saving..." : categoryImport?.action === "import-unassigned" ? "Import Unassigned" : categoryImport?.action === "import-shared-pc" ? "Queue Shared PC" : "Queue import"}
               </button>
             </div>
           </div>

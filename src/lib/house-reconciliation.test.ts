@@ -46,7 +46,7 @@ before(async () => {
     },
     hardwareDecommission: { findMany: async () => [] },
     reconciliationJob: {
-      findMany: async ({ where }: RecordData) => jobs.filter(job => job.action === where.action && job.status === where.status),
+      findMany: async ({ where }: RecordData) => jobs.filter(job => where.action.in.includes(job.action) && job.status === where.status),
       findFirst: async ({ where }: RecordData) => jobs.find((job) => where.status?.in
         ? where.status.in.includes(job.status)
         : job.status === "QUEUED" || (job.status === "FAILED" && (!job.nextAttemptAt || job.nextAttemptAt <= new Date())) ) ?? null,

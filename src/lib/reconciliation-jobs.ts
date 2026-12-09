@@ -2,11 +2,11 @@ import { prisma } from "./db";
 import { reconcileOwner } from "./reconcile-owner";
 import { addMissingReftabAsset } from "./missing-reftab-asset";
 import { getOwnerReconciliationRow, getMissingReftabAssetRow, type OwnerReconciliationRow, type MissingReftabAssetRow } from "./owner-reconciliation";
-import { missingReftabRecipient } from "./missing-reftab-policy";
-import { automaticDecommissionCategory, canImportSharedPc, DecommissionEligibilityChanged, historicalBorrower, offlineDecommissionActorId } from "./automatic-owner-policy";
+import { inactiveOwnerImportNote, isUnassignedImport, missingReftabRecipient, unassignedImportActions, type UnassignedImportAction } from "./missing-reftab-policy";
+import { automaticDecommissionCategory, canImportUnassigned, DecommissionEligibilityChanged, historicalBorrower, offlineDecommissionActorId } from "./automatic-owner-policy";
 import { startHardwareDecommission } from "./hardware-decommission";
 import { approvedRecipientMatches, failedJobStatus, retryAt } from "./reconciliation-queue-policy";
-import { createSharedReftabAsset, syncReftabToDb, verifyReftabQueuedOwner, verifySharedReftabAsset } from "./ref-tab";
+import { createUnassignedReftabAsset, syncReftabToDb, verifyReftabQueuedOwner, verifyUnassignedReftabAsset } from "./ref-tab";
 import { runAuditedReftabChange } from "./reconciliation-audit";
 import { verifyHardwareDecommission } from "./hardware-decommission";
 import { invalidateOwnerReconciliationCache } from "./owner-reconciliation-cache";
@@ -15,7 +15,7 @@ export { outstandingJobStatuses } from "./ownership-review";
 
 export const RECONCILIATION_WORKER_KEY = "reconciliation-worker-heartbeat";
 type JobInput = {
-  action: "reassign-owner" | "import-shared-pc" | "add-missing-asset" | "decommission-missing-asset";
+  action: "reassign-owner" | UnassignedImportAction | "add-missing-asset" | "decommission-missing-asset";
   assetTag: string;
   ninjaDeviceId: string;
   categoryId?: string;
@@ -29,7 +29,7 @@ export async function recoverUnstartedReconciliation(id: string) {
     const job = await tx.reconciliationJob.findUniqueOrThrow({ where: { id } });
     if (job.status !== "REVIEW_REQUIRED") return false;
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
-    const externalActions = ["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"];
+    const externalActions = ["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset"];
     const started = await tx.reconciliationAudit.findFirst({ where: {
       action: { in: externalActions },
       OR: [{ jobId: id }, { assetTag: job.assetTag, status: { in: ["PENDING", "REVIEW_REQUIRED"] } }],
@@ -63,12 +63,12 @@ export async function verifyQueuedReconciliation(id: string) {
       throw new Error("The decommission creation has not been confirmed.");
     }
     result = verified;
-  } else if (job.action === "import-shared-pc") {
+  } else if (isUnassignedImport(job.action)) {
     const attempt = await prisma.reconciliationAudit.findFirst({ where: {
       jobId: id, action: job.action, status: { in: ["PENDING", "REVIEW_REQUIRED", "SUCCEEDED"] },
     }, orderBy: { createdAt: "desc" }, select: { notes: true } });
-    if (!attempt?.notes) throw new Error("No Shared PC write is awaiting verification.");
-    result = await verifySharedReftabAsset(job.assetTag, attempt.notes);
+    if (!attempt?.notes) throw new Error("No unassigned asset write is awaiting verification.");
+    result = await verifyUnassignedReftabAsset(job.assetTag, attempt.notes);
   } else {
     if (!job.recipientEmail) throw new Error("This historical action has no saved recipient. Inspect its audit before resolving it.");
     result = await verifyReftabQueuedOwner(job.assetTag, job.recipientEmail);
@@ -95,19 +95,20 @@ export async function enqueueReconciliation(input: JobInput, actor: Actor,
     : await getMissingReftabAssetRow(input.ninjaDeviceId));
   if (!row || row.assetTag !== input.assetTag) throw new Error("The inventory changed. Refresh before submitting this action.");
   const automaticOffline = actor.actorEmployeeId === offlineDecommissionActorId;
-  const shared = input.action === "import-shared-pc";
-  if (shared && (!("ownerStatus" in row) || !canImportSharedPc(row))) {
-    throw new ReviewConflict("This device no longer qualifies for Shared PC import. Refresh Ownership Review.");
+  const { action } = input;
+  const unassigned = isUnassignedImport(action);
+  if (unassigned && (!("ownerStatus" in row) || !canImportUnassigned(row, action))) {
+    throw new ReviewConflict("This device no longer qualifies for the selected unassigned import. Refresh Ownership Review.");
   }
   const recipient = input.action === "decommission-missing-asset" && "ownerStatus" in row
-    ? historicalBorrower(row) : shared ? null : missingReftabRecipient(row);
+    ? historicalBorrower(row) : unassigned ? null : missingReftabRecipient(row);
   if (automaticOffline) {
     if (input.action !== "decommission-missing-asset" || !("ownerStatus" in row) || !input.categoryId ||
         automaticDecommissionCategory(row) !== input.categoryId) {
       throw new DecommissionEligibilityChanged("The device no longer qualifies for automatic decommission.");
     }
   }
-  if (input.action !== "decommission-missing-asset" && !shared && !recipient) throw new Error("No active recipient is available for this device.");
+  if (input.action !== "decommission-missing-asset" && !unassigned && !recipient) throw new Error("No active recipient is available for this device.");
   if (input.action === "decommission-missing-asset" && !input.categoryId) throw new Error("Select a category for this decommission.");
   return prisma.$transaction(async (tx) => {
     await lockReviewItem(tx, input);
@@ -187,22 +188,23 @@ export async function processNextReconciliationJob() {
       await lock.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext('house-reconciliation'), hashtext(${job.ninjaDeviceId}))`;
       const unfinished = await prisma.reconciliationAudit.findFirst({ where: {
         assetTag: job.assetTag,
-        action: { in: ["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"] },
+        action: { in: ["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset"] },
         status: { in: ["PENDING", "REVIEW_REQUIRED"] },
       }, select: { id: true } });
       if (unfinished) throw new Error(`Unconfirmed Reftab write (Audit ${unfinished.id}). Check Reftab before retrying.`);
       const actor = { actorEmployeeId: job.actorEmployeeId, actorName: job.actorName, actorEmail: job.actorEmail, jobId: job.id };
-      if (job.action === "import-shared-pc") {
+      if (isUnassignedImport(job.action)) {
         const row = await getMissingReftabAssetRow(job.ninjaDeviceId);
-        if (!row || row.assetTag !== job.assetTag || !canImportSharedPc(row)) {
+        if (!row || row.assetTag !== job.assetTag || !canImportUnassigned(row, job.action)) {
           changedRecipient = true;
-          throw new Error("The device or its owner changed. Review the Shared PC decision in Actions & Audit.");
+          throw new Error("The device or its owner changed. Review the unassigned import decision in Actions & Audit.");
         }
         const lastUser = row.lastKnownLogin ?? row.ninjaOwnerRaw ?? "Unknown";
-        const notes = `Shared or Non-User computer\nLast known NinjaOne user: ${lastUser}\nNinjaOne device: ${job.ninjaDeviceId}\nImport reference: ${job.id}`;
+        const reason = job.action === "import-shared-pc" ? "Shared or Non-User computer" : inactiveOwnerImportNote;
+        const notes = `${reason}\nLast known NinjaOne user: ${lastUser}\nNinjaOne device: ${job.ninjaDeviceId}\nImport reference: ${job.id}`;
         const changed = await runAuditedReftabChange({
           ...actor, action: job.action, assetTag: row.assetTag, ninjaDeviceId: job.ninjaDeviceId, notes,
-        }, () => createSharedReftabAsset({ assetTag: row.assetTag, serial: row.serial, model: row.model,
+        }, () => createUnassignedReftabAsset({ assetTag: row.assetTag, serial: row.serial, model: row.model,
           title: row.title, categoryId: job.categoryId }, notes), async () => {});
         completedChange = true;
         return { ok: true, ...changed };
@@ -240,11 +242,11 @@ export async function processNextReconciliationJob() {
   } catch (error) {
     const unfinished = await prisma.reconciliationAudit.findFirst({ where: {
       assetTag: job.assetTag, status: { in: ["PENDING", "REVIEW_REQUIRED"] },
-      action: { in: ["reassign-owner", "import-shared-pc", "add-missing-asset", "decommission-missing-asset"] },
+      action: { in: ["reassign-owner", ...unassignedImportActions, "add-missing-asset", "decommission-missing-asset"] },
     }, select: { id: true } });
     const message = error instanceof Error ? error.message : String(error);
     const status = failedJobStatus(Boolean(unfinished) || completedChange, changedRecipient || error instanceof DecommissionEligibilityChanged ||
-      message.startsWith("Approved recipient changed.") || (job.action === "import-shared-pc" && message.startsWith("This asset already exists in Reftab.")));
+      message.startsWith("Approved recipient changed.") || (isUnassignedImport(job.action) && message.startsWith("This asset already exists in Reftab.")));
     await prisma.$transaction(async (tx) => {
       const changed = await tx.reconciliationJob.updateMany({ where: { id: job.id, status: "RUNNING" }, data: {
         status, error: message, completedAt: new Date(),

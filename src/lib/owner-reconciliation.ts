@@ -2,7 +2,7 @@ import type { EquipmentAssignment, NinjaOneDevice, User } from "@prisma/client";
 import { prisma } from "./db";
 import { buildNinjaUserAliases, resolveNinjaDirectoryUser } from "./ninja-user";
 import { buildOwnerLoginEvidence, loginFromSnapshot, LOGIN_WINDOW_DAYS, type OwnerLoginEvidence } from "./ninja-login-evidence";
-import { houseReftabOwner, isHouseNinjaLogin } from "./missing-reftab-policy";
+import { houseReftabOwner, isHouseNinjaLogin, unassignedImportActions } from "./missing-reftab-policy";
 import { isDecommissioned, REFTAB_DECOMMISSIONED_IDENTIFIERS } from "./decommission-policy";
 
 type EquipmentWithUser = EquipmentAssignment & {
@@ -542,7 +542,7 @@ export async function getOwnerReconciliationResult(
   options: { retryFailedDecommissionDeviceId?: string } = {},
 ): Promise<OwnerReconciliationResult> {
   const now = new Date();
-  const [assignments, devices, users, decommissions, unresolvedAssets, retiredCatalog, sharedImports] = await Promise.all([
+  const [assignments, devices, users, decommissions, unresolvedAssets, retiredCatalog, unassignedImports] = await Promise.all([
     prisma.equipmentAssignment.findMany({
       orderBy: [{ assetTag: "asc" }, { assignedToEmployeeId: "asc" }],
       include: {
@@ -584,7 +584,7 @@ export async function getOwnerReconciliationResult(
     }),
     prisma.appSetting.findUnique({ where: { key: REFTAB_DECOMMISSIONED_IDENTIFIERS }, select: { value: true } }),
     // Unassigned assets never appear in the synced loan feed.
-    prisma.reconciliationJob.findMany({ where: { action: "import-shared-pc", status: "SUCCEEDED" },
+    prisma.reconciliationJob.findMany({ where: { action: { in: [...unassignedImportActions] }, status: "SUCCEEDED" },
       select: { ninjaDeviceId: true, assetTag: true } }),
   ]);
   const reserved = decommissions
@@ -716,9 +716,9 @@ export async function getOwnerReconciliationResult(
   }
 
   const missingReftabRows: MissingReftabAssetRow[] = [];
-  const sharedByDevice = new Set(sharedImports.map(job => JSON.stringify([job.ninjaDeviceId, job.assetTag])));
+  const unassignedByDevice = new Set(unassignedImports.map(job => JSON.stringify([job.ninjaDeviceId, job.assetTag])));
   for (const { device, identity, ownerRaw } of ninjaIndex.devices) {
-    if (sharedByDevice.has(JSON.stringify([device.id, identity.assetTag]))) continue;
+    if (unassignedByDevice.has(JSON.stringify([device.id, identity.assetTag]))) continue;
     if (matchedDeviceIds.has(device.id)) continue;
     if (hasReftabMatchForDevice(identity, equipmentIdentifiers, equipment)) continue;
 

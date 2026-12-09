@@ -2243,34 +2243,34 @@ export async function reconcileExistingAutomatedAsset(input: ReftabOwnerReconcil
   return alignExistingLoan(asset, aid, input);
 }
 
-export async function verifySharedReftabAsset(aid: string, notes: string) {
+export async function verifyUnassignedReftabAsset(aid: string, notes: string) {
   const asset = await getReftabAsset(aid);
   const status = asset && firstString(asset, ["status.name", "statusName", "statname", "status"]);
   const checkedOut = status && normalizedStatusText(status) !== "unassigned" && isActiveLoanStatus(status);
   if (!asset || firstString(asset, ["aid", "id"]) !== aid || asset.notes !== notes || checkedOut || await inspectAssetLoan(aid)) {
-    throw new Error(`Could not verify unassigned Shared PC ${aid} and its Asset Notes in Reftab.`);
+    throw new Error(`Could not verify unassigned asset ${aid} and its Asset Notes in Reftab.`);
   }
   return { aid, notes };
 }
 
-export async function createSharedReftabAsset(input: ReftabCreateInput, notes: string) {
+export async function createUnassignedReftabAsset(input: ReftabCreateInput, notes: string) {
   if (await getReftabAsset(input.assetTag)) throw new Error("This asset already exists in Reftab. Review the existing asset.");
   const category = await inferCreateAssetCategoryId(input);
-  if (!category) throw new Error("Could not determine a Reftab category id for this Shared PC.");
+  if (!category) throw new Error("Could not determine a Reftab category id for this unassigned asset.");
   const body: Record<string, unknown> = {
     aid: input.assetTag, title: input.title ?? input.model ?? input.assetTag, notes,
     cid: numericRequiredId(category, "Category ID"), serial: input.serial ?? undefined,
     model: input.model ?? undefined, clid: numericId(await inferCreateAssetLocationId(input)),
   };
   addCreateAssetDetails(body, input);
-  const created = await sendReftabJson(REF_TAB_CREATE_ASSET_ENDPOINT, "POST", `Create shared asset ${input.assetTag}`, body);
+  const created = await sendReftabJson(REF_TAB_CREATE_ASSET_ENDPOINT, "POST", `Create unassigned asset ${input.assetTag}`, body);
   if (createdAssetIdFromResponse(created) !== input.assetTag) {
-    throw new ReftabWriteError(`Reftab did not confirm the requested shared asset ${input.assetTag}.`, "uncertain");
+    throw new ReftabWriteError(`Reftab did not confirm the requested unassigned asset ${input.assetTag}.`, "uncertain");
   }
   try {
-    return await verifySharedReftabAsset(input.assetTag, notes);
+    return await verifyUnassignedReftabAsset(input.assetTag, notes);
   } catch (error) {
-    throw new ReftabWriteError(`Shared PC was created. ${error instanceof Error ? error.message : String(error)}`, "partial");
+    throw new ReftabWriteError(`Unassigned asset was created. ${error instanceof Error ? error.message : String(error)}`, "partial");
   }
 }
 
